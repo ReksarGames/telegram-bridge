@@ -15,31 +15,49 @@ from .security import Rejected, authorized, identifier, private_dir, read_privat
 from .telegram import BotAPI, TelegramError
 from .shell import configure_shell
 
-SUPPORTED_CODEX = "codex-cli 0.160.1"
-
 
 def write_new(path: Path, text: str):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as stream:
+    if os.name == "nt":
+        from .windows import open_new
+        fd = open_new(path)
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
         stream.write(text)
 
 
-def doctor() -> bool:
+def doctor(backend: str | None = None) -> bool:
+    if backend is None:
+        backend = load_controller(CONFIG / "controller.toml").backend if (CONFIG / "controller.toml").exists() else "codex"
     ok = True
-    for tool in ("codex", "bwrap", "ffmpeg", "ffprobe", "prlimit"):
+    if os.name == "nt":
+        from .windows import check_isolation, codex_executable
+        try:
+            executable = codex_executable() if backend == "codex" else ""
+            check_isolation()
+            print("Windows AppContainer isolation: passed")
+        except (Rejected, OSError):
+            print("Native Windows executable or AppContainer isolation unavailable; startup blocked")
+            return False
+        tools = ()
+    else:
+        executable = "codex" if backend == "codex" else ""
+        tools = (("codex",) if backend == "codex" else ()) + ("bwrap", "ffmpeg", "ffprobe", "prlimit")
+    for tool in tools:
         found = shutil.which(tool)
         print(f"{tool}: {'found' if found else 'missing'}")
         ok &= bool(found)
-    if shutil.which("codex"):
-        version = subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=15)
+    if executable and shutil.which(executable):
+        version = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=15)
         print("Codex:", version.stdout.strip())
-        if version.stdout.strip() != SUPPORTED_CODEX:
-            print("The protocol is tested only with 0.160.1; verify other versions separately.")
-            ok = False
-        login = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, timeout=15)
+        ok &= version.returncode == 0
+        login = subprocess.run([executable, "login", "status"], capture_output=True, text=True, timeout=15)
         chatgpt = login.returncode == 0 and "ChatGPT" in login.stdout + login.stderr
         print("ChatGPT authentication:", "available" if chatgpt else "not confirmed")
         ok &= chatgpt
+    if os.name == "nt":
+        print("Native Windows: text, queue, questions, approvals and direct terminal; image export and voice unavailable")
+        return ok
     print("tmux:", "found" if shutil.which("tmux") else "missing; /clear unavailable")
     whisper = shutil.which("whisper-cli") or (DATA / "bin/whisper-cli").is_file()
     print("whisper.cpp:", "found" if whisper else "missing; text tasks are available")
@@ -137,8 +155,8 @@ def download_model() -> Path:
     return target
 
 
-def controller_text(projects: list[dict], uid: int, mirror: bool = False) -> str:
-    result = f"user_id = {uid}\nmirror_results = {str(mirror).lower()}\n"
+def controller_text(projects: list[dict], uid: int, mirror: bool = False, backend: str = "codex") -> str:
+    result = f"user_id = {uid}\nmirror_results = {str(mirror).lower()}\nbackend = {json.dumps(backend)}\n"
     for p in projects:
         result += "\n[[projects]]\n"+"\n".join(f"{k} = {json.dumps(p[k], ensure_ascii=False)}" for k in ("id", "name", "path"))+"\n"
     return result
@@ -153,14 +171,39 @@ def add_project(config_path: Path, pid: str, name: str, project: Path):
     projects.append({"id": pid, "name": name, "path": str(project.resolve(strict=True))})
     temp = config_path.with_name("controller.new.toml")
     try:
-        write_new(temp, controller_text(projects, existing["user_id"], existing.get("mirror_results", False)))
+        write_new(temp, controller_text(projects, existing["user_id"], existing.get("mirror_results", False), existing.get("backend", "codex")))
         load_controller(temp)
         temp.replace(config_path)
     finally:
         temp.unlink(missing_ok=True)
 
 
+def configure_backend(backend: str):
+    import re
+    if backend not in {"codex", "mcp"}:
+        raise Rejected("backend must be codex or mcp")
+    path = CONFIG / "controller.toml"
+    original = read_private(path).decode()
+    # Preserve comments and all existing settings, including future project tables.
+    if "backend" in tomllib.loads(original):
+        updated, count = re.subn(r'^[ \t]*["\x27]?backend["\x27]?[ \t]*=.*$', f'backend = "{backend}"', original, count=1, flags=re.MULTILINE)
+        if count != 1:
+            raise Rejected("Cannot locate the backend setting; edit controller.toml locally")
+    else:
+        updated = f'backend = "{backend}"\n' + original
+    candidate = path.with_name("controller.new.toml")
+    try:
+        write_new(candidate, updated)
+        load_controller(candidate)
+        candidate.replace(path)
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
 def install_units():
+    if os.name == "nt":
+        print("Windows uses a foreground supervisor; start with scripts/windows.ps1 -Action start")
+        return
     units = Path.home() / ".config/systemd/user"
     units.mkdir(parents=True, exist_ok=True)
     for name, role, extra in (("codex-telegram-controller", "controller", ""), ("codex-telegram-bridge", "gateway", "Wants=codex-telegram-controller.service\nAfter=codex-telegram-controller.service\n")):
@@ -175,8 +218,8 @@ def install_units():
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
 
 
-async def wizard():
-    if not doctor():
+async def wizard(backend: str | None = None):
+    if not (doctor(backend) if backend else doctor()):
         raise Rejected("Install missing dependencies and verify Codex; configuration was not changed")
     for path in (CONFIG, STATE, STATE / "gateway", DATA, DATA / "outbox", runtime_dir(), runtime_dir() / "gateway"):
         private_dir(path)
@@ -184,8 +227,11 @@ async def wizard():
         config = load_gateway(CONFIG / "gateway.toml")
         load_controller(CONFIG / "controller.toml")
         await verify_telegram(config)
+        if backend:
+            configure_backend(backend)
         install_units()
-        configure_shell()
+        if load_controller(CONFIG / "controller.toml").backend == "codex":
+            configure_shell()
         print("Existing setup verified; secrets and projects preserved")
         return
     existing = None
@@ -194,6 +240,7 @@ async def wizard():
         existing = tomllib.loads(read_private(CONFIG / "controller.toml").decode())
     elif (CONFIG / "gateway.toml").exists():
         raise Rejected("controller.toml is missing; existing gateway.toml was not overwritten")
+    backend = backend or (existing or {}).get("backend", "codex")
     token = getpass.getpass("Enter your Telegram Bot Token locally (input hidden): ").strip()
     validate_token(token)
     if existing:
@@ -207,7 +254,8 @@ async def wizard():
         raise Rejected("A positive numeric Telegram User ID is required")
     await verify_telegram(config)
     projects = existing["projects"] if existing else []
-    mirror = existing.get("mirror_results", False) if existing else input("Send Codex final replies and generated images to Telegram [y/N]: ").strip().lower() == "y"
+    mirror_prompt = "Send Codex final replies to Telegram [y/N]: " if os.name == "nt" else "Send Codex final replies and generated images to Telegram [y/N]: "
+    mirror = existing.get("mirror_results", False) if existing else backend == "codex" and input(mirror_prompt).strip().lower() == "y"
     while not existing:
         pid = identifier(input("Project ID (ASCII, for example tools): ").strip())
         name = input("Project name: ").strip()
@@ -216,7 +264,7 @@ async def wizard():
         if input("Add another project [y/N]: ").lower() != "y":
             break
     default_whisper = DATA / "bin/whisper-cli"
-    whisper = str(default_whisper) if default_whisper.is_file() else input("Path to whisper-cli (Enter to disable voice for now): ").strip()
+    whisper = "" if os.name == "nt" else (str(default_whisper) if default_whisper.is_file() else input("Path to whisper-cli (Enter to disable voice for now): ").strip())
     if whisper:
         executable = str(Path(whisper).expanduser().resolve(strict=True))
         default_model = DATA / "models/ggml-small.bin"
@@ -228,13 +276,16 @@ async def wizard():
     candidate = CONFIG / "controller.new.toml"
     try:
         if not existing:
-            write_new(candidate, controller_text(projects, uid, mirror))
+            write_new(candidate, controller_text(projects, uid, mirror, backend))
             load_controller(candidate)
             candidate.rename(CONFIG / "controller.toml")
+        elif backend != existing.get("backend", "codex"):
+            configure_backend(backend)
         write_new(CONFIG / "gateway.toml", "\n".join(f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in config.items())+"\n")
     finally:
         candidate.unlink(missing_ok=True)
     install_units()
-    configure_shell()
-    print("Setup complete. Start: systemctl --user enable --now codex-telegram-bridge")
-    print("After your first message: codex-tg PROJECT_ID. Live check: codex-bridge smoke PROJECT_ID")
+    if backend == "codex":
+        configure_shell()
+    print("Setup complete. Start: " + ("scripts/windows.ps1 -Action start" if os.name == "nt" else "systemctl --user enable --now codex-telegram-bridge"))
+    print("Enable the Telegram Bridge channel in Claude Code for automatic delivery. See docs/mcp.md." if backend == "mcp" else "After your first message: codex-tg PROJECT_ID. Live check: codex-bridge smoke PROJECT_ID")

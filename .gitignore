@@ -11,6 +11,7 @@ controller.new.toml
 gateway.new.toml
 *.toml.bak
 .research/
+.serena/
 dist/
 *.log
 *.bak

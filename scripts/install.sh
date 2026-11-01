@@ -14,4 +14,4 @@ for bridge_command in codex-bridge codex-tg; do
         ln -s -- "$bridge_install/venv/bin/$bridge_command" "$HOME/.local/bin/$bridge_command"
     fi
 done
-exec "$bridge_install/venv/bin/codex-bridge" setup
+exec "$bridge_install/venv/bin/codex-bridge" setup "$@"

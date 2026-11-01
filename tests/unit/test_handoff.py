@@ -30,6 +30,8 @@ def handoff(controller):
         c.rpc.calls.append((method, params))
         if method == 'thread/read':
             live = old if params['threadId'] == 'thread-a' else target
+            if live is old and state.get('old_error'):
+                raise state['old_error']
             if live is old and state['interrupted']:
                 if state['delay']:
                     state['delay'] -= 1
@@ -110,6 +112,38 @@ async def test_force_handoff_waits_for_interrupt_preserves_history_and_queue(han
     assert methods.count('thread/read') >= 5
     assert 'thread/start' not in methods
     assert s['detached'] == [('a', True)]
+
+
+async def test_force_handoff_replaces_missing_inactive_predecessor(handoff):
+    s = handoff; c = s['controller']
+    s['loaded'] = []
+    s['old_error'] = RPCError('missing history', {'code': -32600, 'message': 'thread is not loaded'})
+    queued = c.store.enqueue('a', 'next task', None)
+    other = c.store.project('b')
+    result = await transfer(s, force=True)
+    assert result['thread'] == result['session'] == TARGET and result['state'] == 'idle'
+    assert result['paused'] == 1
+    assert c.store.project('b') == other
+    assert c.store.db.execute('SELECT state FROM tasks WHERE id=?', (queued,)).fetchone()[0] == 'queued'
+    assert c.store.db.execute('SELECT COUNT(*) FROM sessions WHERE project=?', ('a',)).fetchone()[0] == 2
+    assert s['target']['turns'][0]['id'] == 'saved-turn'
+    assert s['detached'] == [('a', True)]
+    assert not any(m in {'thread/archive', 'turn/interrupt', 'thread/queue/delete', 'thread/start'} for m, _ in c.rpc.calls)
+
+
+@pytest.mark.parametrize('problem', ['no_force', 'active_task', 'recorded_turn', 'loaded', 'other_error'])
+async def test_missing_predecessor_never_discards_uncertain_work(handoff, problem):
+    s = handoff; c = s['controller']
+    s['loaded'] = ['thread-a'] if problem == 'loaded' else []
+    s['old_error'] = RPCError('missing history', {'code': -32600, 'message': 'thread is not loaded'})
+    if problem == 'active_task': running(s)
+    if problem == 'recorded_turn': c.store.state('a', 'unknown', 'unconfirmed-turn')
+    if problem == 'other_error': s['old_error'] = RPCError('transport error')
+    with pytest.raises(Rejected):
+        await transfer(s, force=problem != 'no_force')
+    assert c.store.project('a')['thread'] == 'thread-a'
+    assert not s['detached']
+    assert not any(m in {'thread/archive', 'turn/interrupt', 'thread/resume'} for m, _ in c.rpc.calls)
 
 
 @pytest.mark.parametrize('problem', ['wrong_cwd', 'missing', 'foreign_live', 'busy', 'other_project', 'other_session', 'subagent'])

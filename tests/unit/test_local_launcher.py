@@ -172,7 +172,7 @@ async def test_auto_attach_reuses_registered_project_and_existing_thread(tmp_pat
     sub = root/'sub'; sub.mkdir()
     link = tmp_path/'alias'; link.symlink_to(root, target_is_directory=True)
     monkeypatch.chdir({'root': root, 'subdirectory': sub, 'symlink': link}[location])
-    monkeypatch.setattr(main, 'load_controller', lambda _: SimpleNamespace(projects=(Project('a', 'Test', root),)))
+    monkeypatch.setattr(main, 'load_controller', lambda _: SimpleNamespace(backend='codex', projects=(Project('a', 'Test', root),)))
     # A tool environment may carry an unrelated thread; ordinary launch must ignore it.
     monkeypatch.setenv('CODEX_THREAD_ID', '11111111-2222-4333-8444-555555555555')
     calls = []
@@ -199,7 +199,7 @@ async def test_auto_attach_refuses_unregistered_directory_before_ipc(tmp_path, m
     prefix = tmp_path/'project-other'; prefix.mkdir()
     link = root/'escape'; link.symlink_to(outside, target_is_directory=True)
     monkeypatch.chdir({'outside': outside, 'prefix': prefix, 'symlink_escape': link}[location])
-    monkeypatch.setattr(main, 'load_controller', lambda _: SimpleNamespace(projects=(Project('a', 'Test', root),)))
+    monkeypatch.setattr(main, 'load_controller', lambda _: SimpleNamespace(backend='codex', projects=(Project('a', 'Test', root),)))
     async def forbidden(*args, **kwargs): pytest.fail('No IPC for unregistered cwd')
     monkeypatch.setattr(main.ipc, 'call', forbidden)
     with pytest.raises(Rejected, match='не зарегистрирована'):
@@ -237,7 +237,7 @@ async def test_direct_attach_opens_native_cli_without_managed_tmux(monkeypatch):
 async def test_auto_shell_launch_routes_only_registered_directories(tmp_path, monkeypatch, registered):
     root=tmp_path/'project';root.mkdir()
     monkeypatch.chdir(root if registered else tmp_path)
-    monkeypatch.setattr(main,'load_controller',lambda _:SimpleNamespace(projects=(Project('a','Test',root),)))
+    monkeypatch.setattr(main,'load_controller',lambda _:SimpleNamespace(backend='codex',projects=(Project('a','Test',root),)))
     calls=[]
     async def call(socket,op,data):
         calls.append((op,data))

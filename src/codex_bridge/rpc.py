@@ -1,6 +1,7 @@
 """Versioned Codex JSON-RPC over a private Unix WebSocket, never TCP."""
 import asyncio
 import json
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -23,9 +24,17 @@ class CodexRPC:
         self.connected = False
 
     async def connect(self):
-        self.session = aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(self.path)))
+        headers = {}
+        url = "http://localhost/"
+        if os.name == "nt":
+            from .windows import remote_record, websocket_connector
+            record = remote_record(self.path)
+            url, headers = record["url"], {"Authorization": "Bearer " + record["token"]}
+            self.session = aiohttp.ClientSession(connector=websocket_connector(record["pid"]), trust_env=False)
+        else:
+            self.session = aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(self.path)))
         try:
-            self.ws = await self.session.ws_connect("http://localhost/", max_msg_size=128 * 1024**2)
+            self.ws = await self.session.ws_connect(url, headers=headers, max_msg_size=128 * 1024**2)
             self.connected = True
             self.reader = asyncio.create_task(self._read())
             self.consumer = asyncio.create_task(self._consume())

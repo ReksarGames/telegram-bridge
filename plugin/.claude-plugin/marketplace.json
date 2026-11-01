@@ -1,0 +1,12 @@
+{
+  "name": "telegram-bridge-local",
+  "description": "Local Telegram bridge plugin for Codex and Claude",
+  "owner": { "name": "Telegram Bridge" },
+  "plugins": [
+    {
+      "name": "telegram-bridge",
+      "source": "./",
+      "description": "Private Telegram project queues for Codex and Claude"
+    }
+  ]
+}

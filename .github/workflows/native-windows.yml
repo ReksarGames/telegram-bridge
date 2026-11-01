@@ -1,0 +1,28 @@
+name: Native Windows primitives
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test environment
+        shell: pwsh
+        run: |
+          python -m pip install uv
+          uv sync --frozen --extra test --python 3.13 --managed-python --no-editable
+      - name: Parse the PowerShell launcher
+        shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/scripts/windows.ps1", [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors) { throw ($errors | Out-String) }
+      - name: Check native ACLs, IPC, process lifetime and real AppContainer isolation
+        shell: pwsh
+        run: uv run --frozen --extra test --no-editable pytest -q tests/windows

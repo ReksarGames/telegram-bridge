@@ -10,6 +10,7 @@ from .security import Rejected
 
 MAX_FRAME = 128 * 1024
 OPERATIONS = {"update", "events", "ack", "context", "voice", "voice_failed", "local_info", "reconcile", "migrate", "reference_decide", "reference_begin", "reference_poll"}
+OPERATIONS |= {"mcp_connect", "mcp_projects", "mcp_status", "mcp_receive", "mcp_reply"}
 
 
 def validate(request: dict):
@@ -20,6 +21,9 @@ def validate(request: dict):
 
 
 async def serve(path: Path, handler):
+    if os.name == "nt":
+        from .windows_ipc import serve as serve_pipe
+        return await serve_pipe(path, handler)
     if path.exists() or path.is_symlink():
         path.unlink()
     async def client(reader, writer):
@@ -53,6 +57,9 @@ async def serve(path: Path, handler):
 async def call(path: Path, op: str, data: dict | None = None, *, timeout: float = 45):
     request = {"op": op, "data": data or {}}
     validate(request)
+    if os.name == "nt":
+        from .windows_ipc import call as call_pipe
+        return await call_pipe(path, op, data, timeout)
     raw = json.dumps(request, ensure_ascii=False).encode() + b"\n"
     if len(raw) > MAX_FRAME:
         raise Rejected("IPC: message exceeds size limit")

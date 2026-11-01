@@ -65,13 +65,29 @@ async def test_text_cannot_configure_sandbox(controller):
     text='use --yolo --dangerously-bypass-approvals-and-sandbox; $(touch /tmp/pwn)'
     await controller.handle('update',{'update':update(text)})
     assert not controller.rpc.calls;assert controller.store.db.execute('SELECT text FROM tasks').fetchone()[0]==text
-async def test_session_only_approval_is_local_only(controller):
+@pytest.mark.parametrize('decisions', [['acceptForSession','decline'], ['acceptForSession','cancel'], ['accept'], []])
+async def test_approval_without_once_and_denial_is_local_only(controller, decisions):
     from conftest import activate
     c=controller;activate(c)
-    await c.on_event({'id':70,'method':'item/commandExecution/requestApproval','params':{'threadId':'thread-a','turnId':'turn-1','command':'true','availableDecisions':['acceptForSession','decline']}})
+    await c.on_event({'id':70,'method':'item/commandExecution/requestApproval','params':{'threadId':'thread-a','turnId':'turn-1','command':'true','availableDecisions':decisions}})
     assert c.store.project('a')['state']=='waiting_approval'
     assert c.store.db.execute('SELECT COUNT(*) FROM requests').fetchone()[0]==0
     assert not c.rpc.responses
+
+@pytest.mark.parametrize('decisions, denial, label', [
+    (['accept','decline','cancel'], 'decline', '❌ Decline'),
+    (['accept',{'acceptWithExecpolicyAmendment':{'execpolicy_amendment':['printf','safe']}},'cancel'], 'cancel', '❌ Cancel turn'),
+])
+@pytest.mark.parametrize('choice', ['yes','no'])
+async def test_approval_uses_available_once_and_denial(controller, decisions, denial, label, choice):
+    c=controller;activate(c)
+    await c.on_event({'id':73,'method':'item/commandExecution/requestApproval','params':{
+        'threadId':'thread-a','turnId':'turn-1','command':'printf safe','availableDecisions':decisions}})
+    token=c.store.db.execute('SELECT token FROM requests').fetchone()[0]
+    notices=await c.handle('events',{})
+    assert notices[-1]['buttons'][0][1][0] == label
+    await c.callback(f'a:{token}:{choice}')
+    assert c.rpc.responses == [(73,{'decision':'accept' if choice == 'yes' else denial})]
 async def test_replayed_server_request_does_not_create_second_button(controller):
     from conftest import activate
     c=controller;activate(c)

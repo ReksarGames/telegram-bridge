@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "telegram-bridge": {
+      "type": "stdio",
+      "command": "codex-bridge",
+      "args": ["mcp"]
+    }
+  }
+}

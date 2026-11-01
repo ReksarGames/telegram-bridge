@@ -1,6 +1,5 @@
 """Opt-in routing of a bare codex command; never replace the installed binary."""
 import os
-import pwd
 import re
 import shlex
 import stat
@@ -15,6 +14,10 @@ END = "# <<< codex-telegram-bridge <<<\n"
 
 
 def configure_shell(enabled: bool | None = None, shell: str | None = None):
+    if os.name == "nt":
+        print("Use codex-tg PROJECT_ID or scripts/windows.ps1 -Action terminal on Windows")
+        return
+    import pwd
     shell = shell or Path(pwd.getpwuid(os.getuid()).pw_shell).name
     home = Path.home()
     if shell == "fish":

@@ -5,9 +5,9 @@ build-backend = "hatchling.build"
 [project]
 name = "codex-telegram-bridge"
 version = "0.1.0"
-description = "Private Telegram interface to a shared local Codex App Server"
+description = "Private Telegram bridge for Codex, Claude and other local MCP clients"
 requires-python = ">=3.12"
-dependencies = ["aiohttp>=3.12,<4", "Pillow>=12,<13"]
+dependencies = ["aiohttp>=3.12,<4", "Pillow>=12,<13", "pywin32>=311; sys_platform == 'win32'", "psutil>=7; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-asyncio>=0.24"]

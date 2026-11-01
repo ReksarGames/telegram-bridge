@@ -17,6 +17,8 @@ FORMATS = {"PNG", "JPEG", "WEBP"}
 
 
 def open_beneath(root: Path, relative: str) -> int:
+    if os.name == "nt":
+        raise Rejected("Image export is not available on native Windows yet")
     parts = Path(relative).parts
     if not parts or Path(relative).is_absolute() or any(p in (".", "..") or p.startswith(".") for p in parts):
         raise Rejected("Publish a regular image inside the project")
@@ -92,6 +94,8 @@ def publish_generated(outbox: Path, pid: str, token: str, encoded: str) -> str:
 
 
 def export_image(outbox: Path, pid: str, token: str, raw: bytes) -> str:
+    if os.name == "nt":
+        raise Rejected("Image export is not available on native Windows yet")
     result = normalized_png(raw)
     name = f"{identifier(pid)}-{identifier(token)}.png"
     private_dir(outbox / pid)

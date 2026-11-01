@@ -92,3 +92,53 @@ async def test_first_setup_collects_private_values_locally(tmp_path, monkeypatch
         assert path.stat().st_mode & 0o777 == 0o600
     assert config.stat().st_mode & 0o777 == 0o700
     assert token not in capsys.readouterr().out
+
+
+def test_backend_switch_preserves_config_and_add_project(tmp_path, monkeypatch):
+    project = tmp_path / 'project'
+    project.mkdir()
+    config = tmp_path / 'controller.toml'
+    original = '# A comment with [brackets]\n' + setup.controller_text([{'id': 'a', 'name': 'A', 'path': str(project)}], 123456, True)
+    config.write_text(original)
+    config.chmod(0o600)
+    monkeypatch.setattr(setup, 'CONFIG', tmp_path)
+    setup.configure_backend('mcp')
+    assert setup.load_controller(config).backend == 'mcp'
+    assert config.read_text().startswith('# A comment with [brackets]\n')
+    assert config.stat().st_mode & 0o777 == 0o600
+    second = tmp_path / 'second'
+    second.mkdir()
+    setup.add_project(config, 'b', 'B', second)
+    assert setup.load_controller(config).backend == 'mcp'
+    assert len(setup.load_controller(config).projects) == 2
+    before = config.read_text()
+    with pytest.raises(Rejected):
+        setup.configure_backend('unsupported')
+    assert config.read_text() == before
+
+
+def test_mcp_doctor_does_not_require_codex(monkeypatch):
+    monkeypatch.setattr(setup.shutil, 'which', lambda tool: None if tool == 'codex' else '/usr/bin/' + tool)
+    def no_model(*args, **kwargs):
+        pytest.fail('MCP setup must not probe Codex or require model authentication')
+    monkeypatch.setattr(setup.subprocess, 'run', no_model)
+    assert setup.doctor('mcp')
+
+
+@pytest.mark.parametrize('version, exit_code, expected', [
+    ('codex-cli 0.160.1', 0, True),
+    ('codex-cli 0.166.0', 0, True),
+    ('codex-cli 0.167.0', 0, True),
+    ('', 1, False),
+])
+def test_doctor_accepts_working_codex_without_version_pin(monkeypatch, version, exit_code, expected):
+    monkeypatch.setattr(setup.shutil, 'which', lambda tool: '/usr/bin/' + tool)
+
+    def probe(args, **kwargs):
+        if args == ['codex', '--version']:
+            return setup.subprocess.CompletedProcess(args, exit_code, version, '')
+        assert args == ['codex', 'login', 'status']
+        return setup.subprocess.CompletedProcess(args, 0, '', 'Logged in using ChatGPT')
+
+    monkeypatch.setattr(setup.subprocess, 'run', probe)
+    assert setup.doctor('codex') is expected

@@ -40,6 +40,8 @@ class Whisper:
         self.busy = False
 
     async def transcribe(self, audio: bytes, duration: int) -> str:
+        if os.name == "nt":
+            raise Rejected("Voice processing is not available on native Windows yet; send text")
         if self.busy:
             raise Rejected("Whisper is busy. Retry the voice message after processing finishes")
         executable = self.config.get("whisper", "")

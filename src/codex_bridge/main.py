@@ -15,7 +15,7 @@ from .config import CONFIG, DATA, STATE, load_controller, load_gateway, runtime_
 from .controller import Controller
 from .isolation import gateway_command
 from .security import Rejected, lock, private_dir, read_private, safe_text
-from .setup import add_project, doctor, wizard
+from .setup import add_project, configure_backend, doctor, wizard
 from .shell import configure_shell
 from .storage import Store
 from .rpc import CodexRPC
@@ -59,11 +59,33 @@ async def select_saved_thread(info: dict) -> str | None:
 
 
 async def run(args):
+    if args.command == "commands":
+        from .commands import COMMANDS
+        print(COMMANDS)
+        return
+    if args.command == "mcp":
+        from .mcp import MCPServer
+        await MCPServer(args.project, channel=args.claude_channel).run()
+        return
+    if args.command == "backend":
+        configure_backend(args.backend)
+        print("Backend saved. Finish current tasks, then restart both bridge services. Run codex-bridge commands for help.")
+        return
+    if args.command == "windows-run":
+        if os.name != "nt":
+            raise Rejected("windows-run is available only on native Windows")
+        from .windows import run_bridge
+        return await run_bridge()
     if args.command == "auto":
         args.project = None
     if args.command in {"attach", "auto"} and args.project is None:
         cwd = Path.cwd().resolve(strict=True)
-        projects = load_controller(CONFIG / "controller.toml").projects
+        config = load_controller(CONFIG / "controller.toml")
+        if config.backend == "mcp":
+            if args.command == "auto":
+                os.execvp("codex", ["codex"])
+            raise Rejected("MCP binds to projects automatically. Open Codex or Claude and run the telegram skill; use codex-bridge commands for setup")
+        projects = config.projects
         project = next((p for p in projects if cwd == p.path or p.path in cwd.parents), None)
         if project is None:
             if args.command == "auto":
@@ -74,7 +96,7 @@ async def run(args):
             args.command, args.direct = "attach", True
     local_socket = runtime_dir() / "local.sock"
     if args.command == "setup":
-        await wizard()
+        await wizard(args.backend)
     elif args.command == "shell-setup":
         load_controller(CONFIG / "controller.toml")
         configure_shell(args.enabled)
@@ -95,9 +117,14 @@ async def run(args):
         fd = lock(config.runtime / "controller.lock")
         try:
             print("Codex Controller: запуск и проверка сохранённых сессий", flush=True)
-            controller = Controller(config, user_id)
+            if config.backend == "mcp":
+                from .mcp_controller import MCPController
+                controller = MCPController(config, user_id)
+            else:
+                controller = Controller(config, user_id)
             for signum in (signal.SIGINT, signal.SIGTERM):
-                asyncio.get_running_loop().add_signal_handler(signum, controller.stop.set)
+                if os.name != "nt":
+                    asyncio.get_running_loop().add_signal_handler(signum, controller.stop.set)
             await controller.run()
         finally:
             os.close(fd)
@@ -107,26 +134,36 @@ async def run(args):
         for path in (STATE / "gateway", runtime_dir() / "gateway"):
             private_dir(path)
         fd = lock(STATE / "gateway/gateway.lock")
-        command = gateway_command(config)
         try:
             print("Telegram Gateway: запуск в файловой изоляции", flush=True)
-            process = await asyncio.create_subprocess_exec(*command)
+            if os.name == "nt":
+                from .windows import gateway_process
+                process = await asyncio.to_thread(gateway_process)
+            else:
+                process = await asyncio.create_subprocess_exec(*gateway_command(config))
             for signum in (signal.SIGINT, signal.SIGTERM):
-                asyncio.get_running_loop().add_signal_handler(signum, lambda: process.terminate() if process.returncode is None else None)
+                if os.name != "nt":
+                    asyncio.get_running_loop().add_signal_handler(signum, lambda: process.terminate() if process.returncode is None else None)
             code = await process.wait()
             if code:
                 raise Rejected("Изолированный Gateway остановился")
         finally:
+            if os.name == "nt" and "process" in locals():
+                if process.returncode is None:
+                    process.terminate()
+                await process.wait()
+                process.close()
             os.close(fd)
             print("Telegram Gateway: остановлен", flush=True)
     elif args.command == "gateway-worker":
         config = load_gateway(Path(args.config))
         gateway = Gateway(config, Path(args.socket), Path(args.outbox), Path(args.state))
         for signum in (signal.SIGINT, signal.SIGTERM):
-            asyncio.get_running_loop().add_signal_handler(signum, gateway.stop.set)
+            if os.name != "nt":
+                asyncio.get_running_loop().add_signal_handler(signum, gateway.stop.set)
         await gateway.run()
     elif args.command in {"attach", "status", "reconcile", "migrate", "smoke"}:
-        attach_terminal = args.command == "attach" and not getattr(args, "direct", False)
+        attach_terminal = os.name != "nt" and args.command == "attach" and not getattr(args, "direct", False)
         if args.command == "migrate":
             if not args.old_process_stopped:
                 raise Rejected("Завершите старый Codex. Затем укажите --old-process-stopped: мост не перехватывает чужой терминал")
@@ -144,6 +181,8 @@ async def run(args):
                     raise Rejected("CODEX_THREAD_ID не задан или не является UUID. Запускайте команду из нужного чата Codex либо явно сохраните его ID в этой переменной") from None
                 await ipc.call(local_socket, "migrate", {"project": args.project, "thread": thread_id, "force": getattr(args, "force", False), "old_process_stopped": getattr(args, "old_process_stopped", False)}, timeout=120)
             info = await ipc.call(local_socket, "local_info", {"project": args.project, "attach": attach_terminal})
+            if info.get("backend") == "mcp" and args.command != "status":
+                raise Rejected("MCP mode: open Codex or Claude and run the telegram skill. No chat attachment is needed")
             if current and info["thread"] != thread_id:
                 raise Rejected("Привязка не совпадает с CODEX_THREAD_ID; терминал не подключён")
             if args.command == "status":
@@ -183,6 +222,13 @@ async def run(args):
                     return
                 if attach_terminal and shutil.which("tmux"):
                     os.execvp("tmux", ["tmux", "-S", str(runtime_dir()/"tmux.sock"), "attach-session", "-t", "bridge-"+args.project])
+                if os.name == "nt":
+                    from .windows import codex_executable, remote_record
+                    record = remote_record(Path(info["endpoint"]))
+                    os.environ["CODEX_BRIDGE_REMOTE_TOKEN"] = record["token"]
+                    executable = codex_executable()
+                    os.execv(executable, [executable, "resume", "--remote", record["url"],
+                        "--remote-auth-token-env", "CODEX_BRIDGE_REMOTE_TOKEN", "-C", info["path"], info["thread"]])
                 os.execvp("codex", ["codex", "resume", "--remote", f"unix://{info['endpoint']}", "-C", info["path"], info["thread"]])
     elif args.command == "publish":
         data = {"project": args.project, "path": args.path}
@@ -207,7 +253,11 @@ async def run(args):
             store = Store(STATE / "metadata.db")
             if args.command == "backup":
                 target = Path(args.output).expanduser()
-                out_fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                if os.name == "nt":
+                    from .windows import open_new
+                    out_fd = open_new(target)
+                else:
+                    out_fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                 os.close(out_fd)
                 store.backup(target)
                 print("Резервная копия метаданных создана; она может содержать ожидающие запросы")
@@ -226,10 +276,18 @@ async def run(args):
 
 
 def parser():
-    p = argparse.ArgumentParser(description="Codex Telegram Bridge — локальное управление")
+    p = argparse.ArgumentParser(description="Telegram Bridge — Codex, Claude and MCP", epilog="Command reference: codex-bridge commands")
     sub = p.add_subparsers(dest="command", required=True)
-    for command in ("setup", "doctor", "controller", "gateway", "prune"):
+    for command in ("doctor", "controller", "gateway", "prune"):
         sub.add_parser(command)
+    setup_parser = sub.add_parser("setup", help="Set up Telegram and a local backend")
+    setup_parser.add_argument("--backend", choices=("codex", "mcp"))
+    sub.add_parser("commands", help="Telegram commands, chat binding and MCP setup reference")
+    sub.add_parser("backend", help="Save backend selection; restart services afterwards").add_argument("backend", choices=("codex", "mcp"))
+    mcp_parser = sub.add_parser("mcp", help="Run the universal stdio MCP server for Codex or Claude")
+    mcp_parser.add_argument("--project", help="Default registered project ID for this MCP connection")
+    mcp_parser.add_argument("--claude-channel", action="store_true", help="Push Telegram tasks into an idle Claude Code session through Channels")
+    sub.add_parser("windows-run", help="Native Windows foreground supervisor (no WSL)")
     sub.add_parser("auto", help="Shell launcher: bridge in registered directories, native Codex elsewhere")
     shell = sub.add_parser("shell-setup", help="Configure the codex command for your login shell")
     choice = shell.add_mutually_exclusive_group()
@@ -285,3 +343,8 @@ def main(argv: list[str] | None = None):
         raise SystemExit(1)
     except KeyboardInterrupt:
         pass
+    except Exception:
+        if os.name != "nt":
+            raise
+        print("Native Windows operation failed; run doctor locally. No credentials are included in this diagnostic.", file=sys.stderr)
+        raise SystemExit(1)

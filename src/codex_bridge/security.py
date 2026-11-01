@@ -1,8 +1,10 @@
-import fcntl
 import os
 import re
 import stat
 from pathlib import Path
+
+if os.name != "nt":
+    import fcntl
 
 
 class Rejected(ValueError):
@@ -10,6 +12,9 @@ class Rejected(ValueError):
 
 
 def private_dir(path: Path):
+    if os.name == "nt":
+        from .windows import private_dir as windows_private_dir
+        return windows_private_dir(path)
     path.mkdir(parents=True, mode=0o700, exist_ok=True)
     s = path.lstat()
     if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
@@ -17,6 +22,9 @@ def private_dir(path: Path):
 
 
 def read_private(path: Path) -> bytes:
+    if os.name == "nt":
+        from .windows import read_private as windows_read_private
+        return windows_read_private(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         s = os.fstat(fd)
@@ -55,6 +63,9 @@ def safe_text(value: str, limit: int = 1800) -> str:
 
 
 def lock(path: Path):
+    if os.name == "nt":
+        from .windows import lock as windows_lock
+        return windows_lock(path)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

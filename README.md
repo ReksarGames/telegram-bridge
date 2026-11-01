@@ -1,8 +1,8 @@
 <div align="center">
 
-# Codex Telegram Bridge
+# Telegram Bridge — Codex, Claude & MCP
 
-**Your Codex session. Your computer. A Telegram remote.**
+**Your AI client. Your computer. A Telegram remote.**
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Platform](https://img.shields.io/badge/Linux-Arch%20%2F%20CachyOS-1793D1?logo=archlinux&logoColor=white)](#requirements)
@@ -11,12 +11,29 @@
 
 [Quick Start](#quick-start) · [Telegram Commands](#telegram-commands) · [Images & Reviews](#images--reviews) · [Troubleshooting](#troubleshooting) · [Security](SECURITY.md)
 
+[Native Windows setup (experimental, no WSL)](docs/windows.md)
+
 </div>
+
+**Universal plugin:** use the [MCP setup for Codex and Claude](docs/mcp.md) to keep
+Telegram bound to a project across local `/clear` and new conversations. The
+plugin includes a `telegram` skill, task/reply tools and command help.
+Claude Channels starts work automatically in an idle open Claude Code session.
+Codex keeps automatic delivery through the App Server described below and follows
+verified local chat changes when the previous session is idle.
+
+**After `/clear`:** tell the agent **"Connect to the bridge"** (or
+**"Подключись к мосту"**). The plugin's `bridge_connect` finds the registered
+project, verifies the current chat and resumes its queue. No UUID, saved-chat
+picker or separate `/resume` is needed. Unknown task outcomes still require review.
+
+**Forgot the commands?** Telegram: `/help`, `/projects`, `/project game`. Local:
+`codex-bridge commands`.
 
 Send tasks from your phone, receive Codex replies and generated images, and continue working in the **native Codex terminal interface with the same history**.
 
 > [!IMPORTANT]
-> **Working prototype; full acceptance is still pending.** Tested with **Codex CLI 0.160.1**. Remote `/clear` and mirroring native `/status` output are unsupported. See [known limits](#known-limits) and [test evidence](docs/acceptance.md).
+> **Working prototype; full acceptance is still pending.** Tested with **Codex CLI 0.160.1 and 0.166.0**. Remote `/clear` and mirroring native `/status` output are unsupported. See [known limits](#known-limits) and [test evidence](docs/acceptance.md).
 
 ## At a glance
 
@@ -51,13 +68,13 @@ The App Server executes turns and writes history. The terminal is a client of th
 ## Requirements
 
 - **Arch Linux / CachyOS**, Python ≥3.12 and `uv`.
-- **Codex CLI 0.160.1**, already signed in through ChatGPT.
+- **Codex CLI**, already signed in through ChatGPT.
 - `bubblewrap`, `ffmpeg` / `ffprobe`, `prlimit` from `util-linux`.
 - `systemd --user` for background services.
 - `tmux` for the optional managed terminal.
 - For voice: local `whisper-cli` and a **multilingual** model. CMake and a C++ compiler are needed to build it.
 
-A different Codex version is rejected until its protocol compatibility is verified. Wayland / Hyprland works through the regular terminal; no desktop automation is required.
+Codex versions are not pinned: startup checks ChatGPT authentication and initializes the actual App Server connection. Protocol failures still stop the affected operation. Wayland / Hyprland works through the regular terminal; no desktop automation is required.
 
 ## Quick Start
 
@@ -356,7 +373,7 @@ read metadata and page turn IDs/statuses with `thread/turns/list`; resume uses
 `excludeTurns=true`. Recovery without a confirmed turn ID pages user-message
 summaries to match the client ID. Async-question verification reads the original
 turn's items one at a time and retains only user/agent messages. Pagination uses
-the installed Codex 0.160.1 protocol, preserves the original history, and rejects
+the installed Codex protocol, preserves the original history, and rejects
 repeating cursors. No chat history is automatically deleted at the size limit.
 An individual item larger than 128 MiB still fails closed for local review.
 See the [official App Server history APIs](https://learn.chatgpt.com/docs/app-server#list-thread-turns).
@@ -368,10 +385,11 @@ Notifications are sent automatically, including for tasks started locally. You d
 | Bot does not reply | Check both services and the journal; restart the Gateway for a polling/IPC problem |
 | `getChat` returns 400 in setup | Send `/start` to the token's bot from the correct account, then retry the wizard check |
 | Task says `Needs recovery` | Inspect the same Codex history locally, then run `codex-bridge reconcile game`; uncertain tasks are not auto-retried |
+| Handoff fails because the previous saved chat is missing | `attach PROJECT --current --force` can replace an unavailable predecessor only when it is not loaded and has no active task or recorded turn. Stop a standalone target runtime before using `--old-process-stopped`; pending tasks and available history are preserved |
 | Only completion status arrives | Enable `mirror_results` in private Controller config, then restart after tasks finish |
 | Image does not arrive | Built-in `imageGeneration` requires mirroring; other image workflows need explicit publication; check format/size rejection |
 | Voice unavailable | Check local binary, multilingual model and configured paths |
-| A command creates a different chat | Use `codex-tg`; avoid local `/new`, `/clear`, `/fork`, `/cd` while the bridge manages that session |
+| Local `/clear` creates a different chat | Idle root chats from the same App Server and project are followed automatically after identity checks. Busy or uncertain work blocks switching; forks and other directories are not adopted |
 
 ```bash
 systemctl --user status codex-telegram-bridge codex-telegram-controller

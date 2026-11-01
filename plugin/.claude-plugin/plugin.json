@@ -1,0 +1,14 @@
+{
+  "name": "telegram-bridge",
+  "version": "0.1.1",
+  "author": { "name": "Telegram Bridge" },
+  "description": "Receive Telegram project tasks and send replies from Claude or Codex. Bindings survive /clear.",
+  "mcpServers": {
+    "telegram-bridge": {
+      "type": "stdio",
+      "command": "codex-bridge",
+      "args": ["mcp", "--claude-channel"]
+    }
+  },
+  "channels": [{ "server": "telegram-bridge", "displayName": "Telegram Bridge" }]
+}

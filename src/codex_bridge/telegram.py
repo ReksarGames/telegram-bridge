@@ -19,8 +19,8 @@ BOT_COMMANDS = [
     for command, description in (
         ("start", "Main menu and help"),
         ("projects", "Select a project"),
-        ("project", "Show the selected project"),
-        ("status", "Live Codex activity and queue"),
+        ("project", "Show or select a project: /project ID"),
+        ("status", "Agent activity and task queue"),
         ("queue", "Show queued tasks"),
         ("sessions", "Project session history"),
         ("pause", "Pause dispatching queued tasks"),

@@ -4,6 +4,7 @@ import json
 import os
 import pty
 import signal
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -73,7 +74,8 @@ async def main():
                     await asyncio.sleep(.1)
             read = await second.call("thread/read", {"threadId": tid, "includeTurns": True})
             assert "PC_MESSAGE_OK" in json.dumps(read) and len(read["thread"]["turns"]) == 2
-            print(json.dumps({"version": "0.160.1", "threadId": tid, "sessionId": thread.get("sessionId"), "two_clients_same_thread": True, "remote_tui_alive": tui.returncode is None, "native_tui_message_same_history": True, "completion_both_clients": True, "persisted_history": True}, indent=2))
+            version = subprocess.run(["codex", "--version"], capture_output=True, text=True, check=True).stdout.strip()
+            print(json.dumps({"version": version, "threadId": tid, "sessionId": thread.get("sessionId"), "two_clients_same_thread": True, "remote_tui_alive": tui.returncode is None, "native_tui_message_same_history": True, "completion_both_clients": True, "persisted_history": True}, indent=2))
         finally:
             if tui and tui.returncode is None:
                 os.killpg(tui.pid, signal.SIGTERM)

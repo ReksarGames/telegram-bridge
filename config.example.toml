@@ -1,5 +1,6 @@
 # Controller configuration: copy LOCALLY with permissions 0600; prefer setup wizard.
 user_id = 0 # Required: setup asks for your numeric Telegram User ID.
+backend = "mcp" # Universal MCP clients; use "codex" for the native App Server.
 # Setup asks whether to send final replies and generated images to Telegram.
 mirror_results = false
 
