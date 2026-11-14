@@ -18,7 +18,7 @@ RuntimeDirectory=codex-telegram-bridge
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=restart
 MemoryMax=8G
-TasksMax=256
+TasksMax=1024
 
 [Install]
 WantedBy=default.target

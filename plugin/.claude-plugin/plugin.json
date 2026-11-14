@@ -1,6 +1,6 @@
 {
   "name": "telegram-bridge",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "author": { "name": "Telegram Bridge" },
   "description": "Receive Telegram project tasks and send replies from Claude or Codex. Bindings survive /clear.",
   "mcpServers": {

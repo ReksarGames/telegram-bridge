@@ -17,10 +17,20 @@ do not claim to be connected, force a migration or repeat tasks.
 Use bridge_projects to inspect registered workspaces. Never execute a task in
 another project's directory. Use bridge_commands for setup and Telegram controls.
 
+When asked to send a Markdown/text file to Telegram, use bridge_send_file with
+the registered project ID and project-relative path. This works in native Codex
+and MCP mode. UTF-8 .md/.txt documents up to 10 MiB are sent as files with their
+original bytes and filename, ready to download or forward. Hidden paths, links,
+files outside the project and detected secrets are rejected. Binary documents
+and native Windows document export are not supported yet. A queued receipt is
+not a Telegram delivery confirmation; never blindly retry a lost receipt.
+
 With the native Codex backend, the App Server receives tasks and mirrors replies
 automatically. Do not call bridge_receive or bridge_reply for native turns. A
-verified local /clear between tasks is followed automatically. Other runtimes,
-forks and uncertain work require the existing local handoff checks.
+new local chat never changes Telegram's binding automatically. A bare codex
+opens a fresh chat; codex-tg resumes the Telegram chat. After /clear, call
+bridge_connect only when the user asks to connect. Other runtimes, forks and
+uncertain work require the existing local handoff checks.
 
 With Claude Channels enabled, tasks arrive automatically as channel events with
 project, task_id and path attributes. Do not poll bridge_receive. Execute each

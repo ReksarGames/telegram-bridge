@@ -97,7 +97,13 @@ def export_image(outbox: Path, pid: str, token: str, raw: bytes) -> str:
     if os.name == "nt":
         raise Rejected("Image export is not available on native Windows yet")
     result = normalized_png(raw)
-    name = f"{identifier(pid)}-{identifier(token)}.png"
+    return export_bytes(outbox, pid, token, result, '.png')
+
+
+def export_bytes(outbox: Path, pid: str, token: str, result: bytes, suffix: str) -> str:
+    if suffix not in {'.png', '.md', '.txt'}:
+        raise Rejected('Invalid export type')
+    name = f"{identifier(pid)}-{identifier(token)}{suffix}"
     private_dir(outbox / pid)
     directory = os.open(outbox / pid, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -117,10 +123,10 @@ def export_image(outbox: Path, pid: str, token: str, raw: bytes) -> str:
 
 def export_parts(name: str) -> tuple[str, str]:
     parts = name.split("/")
-    if len(parts) != 2 or not parts[1].startswith(parts[0]+"-") or not parts[1].endswith(".png"):
+    if len(parts) != 2 or not parts[1].startswith(parts[0]+"-") or Path(parts[1]).suffix not in {'.png', '.md', '.txt'}:
         raise Rejected("Invalid export")
     identifier(parts[0])
-    identifier(parts[1][len(parts[0])+1:-4])
+    identifier(Path(parts[1]).stem[len(parts[0])+1:])
     return parts[0], parts[1]
 
 

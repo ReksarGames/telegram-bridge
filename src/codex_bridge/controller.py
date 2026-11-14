@@ -24,9 +24,6 @@ LABELS = {"idle": "⚪ Idle", "stopped": "🔴 Not started", "queued": "📥 Que
 ACTIVITY_LABELS = {"reasoning": "Reasoning", "agentMessage": "Writing a reply", "commandExecution": "Command execution", "fileChange": "File changes", "webSearch": "Web search", "mcpToolCall": "Tool call", "dynamicToolCall": "Tool call", "imageGeneration": "Image generation", "contextCompaction": "Context compaction"}
 
 
-def unmaterialized(error: RPCError) -> bool:
-    # shortcut: Codex 0.160.1 reports empty history as an error; use a typed flag when available.
-    return error.details.get("code") == -32600 and "not materialized yet" in error.details.get("message", "")
 
 
 async def probe_codex(*args: str) -> str:
@@ -83,9 +80,6 @@ class Controller:
         self.activity: dict[str, tuple[str, str, str, float]] = {}
         self.answers: dict[str, tuple[str, str, str]] = {}
         self.stop = asyncio.Event()
-        self.starting: set[str] = set()
-        self.known_threads: set[str] | None = None
-        self.pending_subscriptions: set[str] = set()
         self.terminal = Terminal(config.runtime)
         self.rpc = CodexRPC(config.runtime / "codex.sock", self.on_event)
 
@@ -183,6 +177,10 @@ class Controller:
 
     async def handle(self, op: str, data: dict, local: bool = False):
         async with self.mutex:
+            if op == 'mcp_send_file':
+                if not local:
+                    raise Rejected('MCP operations are available locally only')
+                return await self.send_file(data)
             if op == "mcp_connect":
                 if not local:
                     raise Rejected("MCP operations are available locally only")
@@ -244,6 +242,8 @@ class Controller:
                                     self.store.setting(f"reply:{mid}", parts[1])
                     if body.get("image"):
                         delete_export(self.config.outbox, body["image"])
+                    if body.get('document'):
+                        delete_export(self.config.outbox, body['document'])
                 self.store.db.execute("DELETE FROM notices WHERE id=?", (data["id"],))
                 return {}
             if op in {"local_info", "reconcile", "migrate", "reference_decide", "reference_begin", "reference_poll"}:
@@ -253,7 +253,7 @@ class Controller:
                 if op == "local_info":
                     if os.name != "nt" and data.get("attach") and p["thread"] and shutil.which("tmux"):
                         await self.terminal.ensure(p)
-                    return {**p, "endpoint": str(self.config.runtime / "codex.sock")}
+                    return {**p, "endpoint": str(self.config.runtime / "codex.sock"), 'explicit_chat_binding': True}
                 if op == "reconcile":
                     await self.reconcile(p["id"], explicit=True)
                     return self.public_project(self.store.project(p["id"]))
@@ -406,7 +406,18 @@ class Controller:
                 self.claim_update(update_id)
             tid = self.store.enqueue(p["id"], text, update_id)
             n = self.store.db.execute("SELECT COUNT(*) FROM tasks WHERE project=? AND state='queued'", (p["id"],)).fetchone()[0]
-            self.notify(p["id"], f"📥 Task {tid[:8]} queued. Position: {n}. Status: {LABELS[p['state']]}.")
+            task = self.store.active(p["id"])
+            if task and task["state"] == "unknown":
+                reason = f"Blocked by task {task['id'][:8]} with an unconfirmed result. Local review required; it will not be repeated."
+            elif p["paused"]:
+                reason = "Queue paused. Use /resume when ready."
+            elif p["state"] == "unknown":
+                reason = "Queue blocked: session state needs local review."
+            elif p["state"] in {"running", "dispatching"}:
+                reason = "Waiting for the current work to finish; this message will start as a separate task."
+            else:
+                reason = f"Status: {LABELS[p['state']]}."
+            self.notify(p["id"], f"📥 Task {tid[:8]} queued. Position: {n}. {reason}")
             self.store.commit()
         except BaseException:
             self.store.rollback()
@@ -505,6 +516,11 @@ class Controller:
                 lines = ["Codex: ⚠️ Live status unavailable", "Busy: unverified", "Queue state was not changed. Check the connection locally."]
         n = self.store.db.execute("SELECT COUNT(*) FROM tasks WHERE project=? AND state='queued'", (p["id"],)).fetchone()[0]
         lines += [f"Bridge: {LABELS[p['state']]}", f"Queue: {n}. Paused: {'yes' if p['paused'] else 'no'}."]
+        task = self.store.active(p["id"])
+        if task and task["state"] == "unknown":
+            lines.append(f"Queue blocked by task {task['id'][:8]}: result unconfirmed. Local review required; no automatic retry.")
+        elif task and task["state"] == "dispatching":
+            lines.append(f"Task {task['id'][:8]}: submitted to Codex; waiting for its user-message receipt. Later tasks remain queued.")
         self.notify(p["id"], "\n".join(lines), [[("🔄 Refresh", f"s:{p['id']}")]], final=True)
 
     def get_request(self, token: str, kinds: set[str]) -> dict:
@@ -624,6 +640,22 @@ class Controller:
             raise Rejected("Old runtime is still open. A new session will not be created")
         await self.rpc.call("thread/unarchive", {"threadId": p["thread"]})
 
+    async def send_file(self, data: dict):
+        from .documents import publish_document
+        pid, relative = data.get('project'), data.get('path')
+        if not isinstance(pid, str) or pid not in {p.id for p in self.config.projects} or not isinstance(relative, str):
+            raise Rejected('Choose a registered project and a project-relative file path')
+        p = self.store.project(pid)
+        token = uuid.uuid4().hex
+        exported, name = await asyncio.to_thread(publish_document, Path(p['path']), self.config.outbox, pid, token, relative)
+        try:
+            self.store.notice({'project': pid, 'text': f"📂 {safe_text(p['name'], 80)}\n📎 {name}",
+                               'document': exported, 'filename': name, 'final': True})
+        except BaseException:
+            delete_export(self.config.outbox, exported)
+            raise
+        return {'queued': True, 'project': pid, 'filename': name, 'delivery_id': token}
+
     async def connect_project(self, data: dict):
         pid = data.get("project")
         if not isinstance(pid, str) or pid not in {p.id for p in self.config.projects}:
@@ -698,9 +730,6 @@ class Controller:
         except BaseException:
             self.store.rollback()
             raise
-        if self.known_threads is not None:
-            self.known_threads.add(thread_id)
-        self.pending_subscriptions.discard(pid)
         return {"connected": True, "backend": "codex", "path": p["path"], **self.public_project(self.store.project(pid))}
 
     async def migrate_project(self, p: dict, data: dict):
@@ -911,14 +940,10 @@ class Controller:
     async def start_project(self, pid: str):
         p = self.store.project(pid)
         self.check_project(p)
-        self.starting.add(pid)
-        try:
-            t = (await self.rpc.call("thread/start", {"cwd": p["path"], "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user", "dynamicTools": [REFERENCE_TOOL], "developerInstructions": "For images intended for user review, call bridge_publish_reference with a project-relative path and wait for its returned decision before dependent work. Never use a paid image or speech API for the bridge. Keep approvals enabled."}))["thread"]
-            if Path(t["cwd"]).resolve() != Path(p["path"]) or t.get("parentThreadId"):
-                raise Rejected("Codex returned an unsuitable session")
-            self.store.bind(pid, t)
-        finally:
-            self.starting.discard(pid)
+        t = (await self.rpc.call("thread/start", {"cwd": p["path"], "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user", "dynamicTools": [REFERENCE_TOOL], "developerInstructions": "For images intended for user review, call bridge_publish_reference with a project-relative path and wait for its returned decision before dependent work. Never use a paid image or speech API for the bridge. Keep approvals enabled."}))["thread"]
+        if Path(t["cwd"]).resolve() != Path(p["path"]) or t.get("parentThreadId"):
+            raise Rejected("Codex returned an unsuitable session")
+        self.store.bind(pid, t)
 
     async def history_pages(self, method: str, params: dict):
         seen = set()
@@ -998,111 +1023,8 @@ class Controller:
         else:
             self.store.state(pid, "unknown")
 
-    async def discover_local_threads(self):
-        if self.known_threads is None:
-            return
-        loaded = set((await self.rpc.call("thread/loaded/list", {}))["data"])
-        discovered = loaded - self.known_threads
-        threads = []
-        for thread_id in discovered:
-            thread = (await self.rpc.call("thread/read", {"threadId": thread_id, "includeTurns": False}))["thread"]
-            if thread["id"] != thread_id:
-                raise Rejected("Discovered thread identity did not match")
-            if not thread.get("parentThreadId") and not thread.get("forkedFromId") and not thread.get("ephemeral"):
-                threads.append(thread)
-        self.known_threads.update(discovered)
-        for configured in self.config.projects:
-            p = self.store.project(configured.id)
-            candidates = [t for t in threads if t.get("cwd") == p["path"] and t["id"] != p["thread"]]
-            if len(candidates) > 1:
-                self.store.state(p["id"], "unknown")
-                self.notify(p["id"], "Multiple local chats appeared for this project. Queue blocked; choose the session locally.")
-            elif candidates:
-                await self.follow_local_thread(candidates[0])
 
-    async def subscribe_pending(self):
-        for pid in list(self.pending_subscriptions):
-            p = self.store.project(pid)
-            metadata = (await self.rpc.call("thread/read", {"threadId": p["thread"], "includeTurns": False}))["thread"]
-            if not metadata.get("preview") and metadata["status"]["type"] == "idle":
-                continue
-            try:
-                # Empty chats have no persisted history before the first user message.
-                current = await self.read_thread(p["thread"])
-            except RPCError as error:
-                if unmaterialized(error):
-                    continue
-                raise
-            resumed = (await self.rpc.call("thread/resume", {"threadId": p["thread"], "excludeTurns": True}))["thread"]
-            current = await self.read_thread(p["thread"], "full")
-            expected = (p["thread"], p["session"], p["path"])
-            if any((t["id"], t["sessionId"], t["cwd"]) != expected for t in (current, resumed)):
-                self.store.state(pid, "unknown")
-                raise Rejected("New runtime subscription did not match the project")
-            self.pending_subscriptions.discard(pid)
-            task = self.store.active(pid)
-            turns = current.get("turns", [])
-            turn = turns[-1] if turns else None
-            if task:
-                turn = next((t for t in reversed(turns) if any(i.get("type") == "userMessage" and i.get("clientId") == task["id"] for i in t.get("items", []))), None)
-            if turn:
-                if task:
-                    self.store.task_state(task["id"], "running", turn["id"])
-                self.store.state(pid, "running", turn["id"])
-                if turn["status"] in {"completed", "failed", "interrupted"}:
-                    self.rpc.events.put_nowait({"method": "turn/completed", "params": {"threadId": p["thread"], "turn": turn}})
 
-    async def follow_local_thread(self, t: dict):
-        if self.known_threads is not None:
-            self.known_threads.add(t["id"])
-        for p in self.store.projects():
-            if p["id"] not in {c.id for c in self.config.projects}:
-                continue
-            if p["thread"] and p["thread"] != t["id"] and t.get("cwd") == p["path"] and not t.get("parentThreadId") and not t.get("forkedFromId") and not t.get("ephemeral") and p["id"] not in self.starting:
-                try:
-                    if p["state"] != "idle" or self.store.active(p["id"]):
-                        raise Rejected("Previous work is not confirmed idle")
-                    previous = (await self.rpc.call("thread/read", {"threadId": p["thread"], "includeTurns": False}))["thread"]
-                    if (previous["id"], previous["sessionId"], previous["cwd"]) != (p["thread"], p["session"], p["path"]) or previous["status"]["type"] != "idle":
-                        raise Rejected("Previous runtime identity or status did not match")
-                    if (await self.rpc.call("thread/queue/list", {"threadId": p["thread"]}))["data"]:
-                        raise Rejected("Previous chat still has queued native messages")
-                    empty = False
-                    try:
-                        current = await self.read_thread(t["id"])
-                    except RPCError as error:
-                        if not unmaterialized(error):
-                            raise
-                        empty = True
-                        current = {**(await self.rpc.call("thread/read", {"threadId": t["id"], "includeTurns": False}))["thread"], "turns": []}
-                    if ((current["id"], current["sessionId"], current["cwd"]) != (t["id"], t["sessionId"], p["path"])
-                            or current.get("parentThreadId") or current.get("forkedFromId") or current.get("ephemeral")
-                            or current["status"]["type"] not in {"idle", "active"}):
-                        raise Rejected("Session identity or runtime status did not match")
-                    active = next((turn for turn in reversed(current.get("turns", [])) if turn["status"] == "inProgress"), None)
-                    if current["status"]["type"] == "active" and not active:
-                        raise Rejected("New active turn could not be identified")
-                    if not empty:
-                        resumed = (await self.rpc.call("thread/resume", {"threadId": t["id"], "excludeTurns": True}))["thread"]
-                        if (resumed["id"], resumed["sessionId"], resumed["cwd"]) != (t["id"], t["sessionId"], p["path"]):
-                            raise Rejected("New runtime subscription did not match the project")
-                    self.store.transaction()
-                    try:
-                        self.store.bind(p["id"], current)
-                        if active:
-                            self.store.state(p["id"], "running", active["id"])
-                        self.store.db.execute("UPDATE requests SET state='stale',payload='{}' WHERE project=? AND state IN ('pending','editing','sending')", (p["id"],))
-                        self.notify(p["id"], "Local chat changed. Telegram now follows the new project session; previous history kept.")
-                        self.store.commit()
-                        if empty:
-                            # Codex cannot resume an empty chat until its first queued user message is persisted.
-                            self.pending_subscriptions.add(p["id"])
-                    except BaseException:
-                        self.store.rollback()
-                        raise
-                except (Rejected, RPCError, OSError, TimeoutError, KeyError, TypeError, ValueError):
-                    self.store.state(p["id"], "unknown")
-                    self.notify(p["id"], "⚠️ Local chat changed while the previous state was uncertain. Queue blocked; review locally before migration.")
 
     async def on_event(self, event: dict):
         async with self.mutex:
@@ -1116,7 +1038,7 @@ class Controller:
                     self.notify(p["id"], "🔴 Connection to Codex lost. Dispatch blocked until reconciliation.")
                 return
             if method == "thread/started":
-                await self.follow_local_thread(params["thread"])
+                # New chats (including /clear) never take over another chat's Telegram binding.
                 return
             thread = params.get("threadId")
             p = next((x for x in self.store.projects() if x["thread"] == thread), None)
@@ -1286,13 +1208,6 @@ class Controller:
                     self.store.db.execute("UPDATE requests SET state='stale',payload='{}' WHERE token=?", (r["token"],))
                     self.notify(r["project"], "⌛ Request "+r["kind"]+" expired. Nothing was approved automatically; answer locally if Codex is waiting.")
                 if self.rpc.connected:
-                    try:
-                        await self.discover_local_threads()
-                        await self.subscribe_pending()
-                    except (Rejected, RPCError, OSError, TimeoutError, KeyError, TypeError, ValueError):
-                        # Discovery must succeed before sending work to a possibly replaced chat.
-                        await asyncio.sleep(.5)
-                        continue
                     for c in self.config.projects:
                         p = self.store.project(c.id)
                         if p["state"] == "stopped" and not p["thread"] and self.store.db.execute("SELECT 1 FROM tasks WHERE project=? AND state='queued'", (p["id"],)).fetchone():
@@ -1371,7 +1286,6 @@ class Controller:
                         await self.reconcile(p["id"])
                     except Exception:
                         self.notify(p["id"], "Saved session unavailable. A new session will not be created automatically.")
-            self.known_threads = set((await self.rpc.call("thread/loaded/list", {}))["data"])
             private_dir(self.config.runtime / "gateway")
             ipc_server = await serve(self.config.runtime / "gateway/gateway.sock", self.handle)
             local_server = await serve(self.config.runtime / "local.sock", lambda op, data: self.handle(op, data, local=True))

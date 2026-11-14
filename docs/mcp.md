@@ -83,18 +83,19 @@ codex plugin marketplace add /absolute/path/to/codex-telegram-bridge/plugin
 codex plugin add telegram-bridge@telegram-bridge-local
 ```
 
-Restart Codex and open the project with `codex-tg PROJECT_ID` or existing shell
-routing. The plugin provides MCP project/status/help tools and the `telegram`
+Restart Codex and open the project with `codex-tg PROJECT_ID` to resume Telegram's
+chat. With shell routing, each bare `codex` opens a new independent chat in the
+shared App Server; use `bridge_connect` to explicitly select it for Telegram.
+The plugin provides MCP project/status/help tools and the `telegram`
 skill. Automatic execution and replies continue through the shared App Server.
 An independently running Codex is not silently migrated into the bridge.
 
-After a local `/clear` or new root chat in the same App Server and project, the
-bridge verifies both session identities and follows the new chat when the old
-chat is idle and has no active bridge task. Previous history and queued tasks
-are kept. Forks, subagents, ephemeral sessions, other directories, busy old chats
-and uncertain results are not automatically adopted. If checks fail, the queue
-blocks for local review. Remote Telegram `/clear` remains unsupported; this
-change follows a verified local chat change rather than sending UI keys.
+Opening multiple chats in one directory leaves the binding, queue and current
+Telegram work unchanged. After a local `/clear` or new root chat, ask that chat
+to call `bridge_connect`; only this explicit operation can switch the binding.
+It verifies session identity and preserves previous history and queued tasks.
+Busy previous work, unknown results, forks and other directories still block
+an explicit takeover. Remote Telegram `/clear` remains unsupported.
 
 **Claude Code**, inside Claude:
 
@@ -149,6 +150,7 @@ With native Codex, MCP supplies management tools; the App Server provides task d
 | Tool | Purpose |
 |---|---|
 | `bridge_connect` | Connect the current project/chat and resume its verified queue after `/clear` |
+| `bridge_send_file` | Send a project-relative UTF-8 `.md` or `.txt` document, up to 10 MiB, to Telegram |
 | `bridge_projects` | Registered projects, paths and states |
 | `bridge_status` | Project state and, in MCP mode, cancellation requests |
 | `bridge_receive` | Explicit claims for other MCP hosts; wait 0–30 seconds |
@@ -157,6 +159,26 @@ With native Codex, MCP supplies management tools; the App Server provides task d
 
 The Claude channel owns reception and rejects manual `bridge_receive` calls so
 the same task cannot arrive through two delivery paths.
+
+## Forwardable files and button feedback
+
+Ask the agent: **"Send README.md to Telegram as a file"**. It calls
+`bridge_send_file(project="your-project-id", path="README.md")`. On Linux this
+uses the same project-local, descriptor-based file checks as image publishing,
+rejects hidden paths, symlinks, hardlinks and detected secrets, and exports a
+bounded snapshot. The Gateway uploads that snapshot using Telegram `sendDocument`.
+The filename and bytes (including CRLF line endings) are preserved. After the
+Telegram receipt, the temporary export is deleted. The original file is kept.
+The MCP result confirms queueing, not receipt; uncertain network delivery must
+not be blindly retried. Native Windows and binary document exports are unavailable.
+
+After a successful Accept/Reject/Edit, question answer, voice confirmation or
+new-chat confirmation, the original Telegram message shows the selected action
+and loses its old buttons. Photo reviews update their caption. Edit displays
+that text/voice edits are still awaited; it does not claim the task is complete.
+The Gateway persists pending UI updates so a restart or network failure retries
+only the message edit, never the user's decision. Expired or rejected callbacks
+do not produce a success marker.
 
 ## Telegram commands
 

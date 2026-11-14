@@ -46,7 +46,7 @@ def configure_shell(enabled: bool | None = None, shell: str | None = None):
     else:
         rest = original
     if enabled is None:
-        print(f"Shell: {shell}. A bare codex command will open the bridge in registered projects; commands with arguments remain unchanged.")
+        print(f"Shell: {shell}. A bare codex command opens a new chat in registered projects; codex-tg resumes Telegram's chat. Commands with arguments remain unchanged.")
         answer = input(f"Connect the bridge when launching codex? Currently {'enabled' if managed else 'disabled'} [y/n, Enter to keep]: ").strip().lower()
         if not answer:
             return

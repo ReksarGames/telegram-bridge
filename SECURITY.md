@@ -69,3 +69,13 @@ development-channel flag обходит только allowlist каналов, �
 Права выполнения и approvals остаются в клиенте. `/cancel` кооперативный и не
 может прервать host tool. Привязка проекта переживает локальный `/clear` между
 задачами. Ограничения и восстановление: [MCP-инструкция](docs/mcp.md).
+## Text documents
+
+Linux MCP document exports accept only bounded UTF-8 `.md`/`.txt` files from a
+registered project. The descriptor-based path checks reject hidden components,
+symlinks, hardlinks and traversal. Detected credential patterns and control bytes
+are rejected rather than silently changing document contents. Exported snapshots
+are checked again by the Gateway, sent as documents and deleted after Telegram
+acknowledgment. Pattern checks are not a guarantee that arbitrary prose contains
+no confidential information; send only files you intend to share. Native Windows
+document export is unavailable. The original project file is never deleted.

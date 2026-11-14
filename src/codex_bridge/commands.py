@@ -39,7 +39,9 @@ In the AI chat, say "Connect to the bridge" after /clear. The agent calls bridge
 selects the project by cwd, verifies its current Codex thread and resumes the queue.
 No saved-chat picker or separate /resume is needed. Uncertain work is never repeated.
 Claude Channels wakes an idle open Claude Code session; keep the channel enabled.
-Codex uses automatic App Server delivery; idle local chat changes are followed automatically.
+Codex uses automatic App Server delivery. codex opens a new chat; codex-tg resumes Telegram's chat.
+New chats do not change the binding; use bridge_connect explicitly, including after /clear.
 Other MCP hosts can receive tasks explicitly with bridge_receive.
+bridge_send_file(project, path) sends a project .md/.txt document to Telegram (Linux, UTF-8, up to 10 MiB).
 Only one MCP client can own a project's active task. Never repeat an uncertain task.
 """

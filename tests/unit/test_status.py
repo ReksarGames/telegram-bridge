@@ -11,6 +11,29 @@ async def status(c):
     return (await c.handle('events', {}))[-1]
 
 
+async def test_live_local_turn_does_not_hide_unknown_queue_blocker(controller):
+    c = controller
+    task = c.store.enqueue('a', 'old uncertain task', None)
+    c.store.task_state(task, 'unknown')
+    c.rpc.thread.update(status={'type': 'active'}, turns=[{'id': 'local-turn', 'status': 'inProgress', 'items': []}])
+    await c.on_event({'method': 'turn/started', 'params': {'threadId': 'thread-a', 'turn': {'id': 'local-turn'}}})
+    await c.handle('update', {'update': update('new telegram task', 20)})
+    notices = await c.handle('events', {})
+    assert f'Blocked by task {task[:8]}' in notices[-1]['text']
+    body = await status(c)
+    assert 'Busy: yes' in body['text'] and f'Queue blocked by task {task[:8]}' in body['text']
+    assert c.store.active('a')['state'] == 'unknown' and c.store.claim('a') is None
+
+
+async def test_busy_queue_receipt_explains_separate_turn_without_steering(controller):
+    c = controller
+    c.store.state('a', 'running', 'local-turn')
+    await c.handle('update', {'update': update('next task', 21)})
+    notices = await c.handle('events', {})
+    assert 'separate task' in notices[-1]['text']
+    assert not c.rpc.calls
+
+
 async def test_idle_runtime_overrides_stale_bridge_state_without_unblocking_queue(controller):
     c = controller
     c.store.state('a', 'unknown', 'old-turn')

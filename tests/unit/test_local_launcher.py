@@ -241,13 +241,47 @@ async def test_auto_shell_launch_routes_only_registered_directories(tmp_path, mo
     calls=[]
     async def call(socket,op,data):
         calls.append((op,data))
-        return {'thread':'existing','path':str(root),'endpoint':'/private/socket'}
+        return {'thread':'existing','path':str(root),'endpoint':'/private/socket','explicit_chat_binding':True}
     monkeypatch.setattr(main.ipc,'call',call)
     class Attached(Exception):pass
     def execute(program,argv):
         assert program=='codex'
-        assert argv==(['codex','resume','--remote','unix:///private/socket','-C',str(root),'existing'] if registered else ['codex'])
+        assert argv==(['codex','--remote','unix:///private/socket','-C',str(root)] if registered else ['codex'])
         raise Attached
     monkeypatch.setattr(main.os,'execvp',execute)
     with pytest.raises(Attached):await main.run(main.parser().parse_args(['auto']))
     assert calls==([('local_info',{'project':'a','attach':False})] if registered else [])
+
+
+@pytest.mark.parametrize('bound_thread', [None, 'telegram-thread'])
+async def test_repeated_codex_launch_opens_new_chats_without_attaching_or_migrating(tmp_path, monkeypatch, bound_thread):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(main, 'load_controller', lambda _: SimpleNamespace(backend='codex', projects=(Project('a','Test',tmp_path),)))
+    requests, commands = [], []
+    async def call(socket, op, data):
+        requests.append((op, data))
+        return {'thread': bound_thread, 'path': str(tmp_path), 'endpoint': '/private/socket',
+                'paused': True, 'state': 'unknown', 'explicit_chat_binding': True}
+    monkeypatch.setattr(main.ipc, 'call', call)
+    class Opened(Exception): pass
+    def execute(program, argv):
+        commands.append(argv)
+        assert 'resume' not in argv and 'telegram-thread' not in argv
+        raise Opened
+    monkeypatch.setattr(main.os, 'execvp', execute)
+    for _ in range(3):
+        with pytest.raises(Opened):
+            await main.run(main.parser().parse_args(['auto']))
+    assert len(commands) == 3
+    assert all(op == 'local_info' and not data['attach'] for op, data in requests)
+
+
+async def test_new_launch_requires_explicit_binding_controller_before_creating_chats(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(main, 'load_controller', lambda _: SimpleNamespace(backend='codex', projects=(Project('a','Test',tmp_path),)))
+    async def old_server(*args, **kwargs):
+        return {'thread': 'telegram-thread', 'path': str(tmp_path), 'endpoint': '/private/socket'}
+    monkeypatch.setattr(main.ipc, 'call', old_server)
+    monkeypatch.setattr(main.os, 'execvp', lambda *args: pytest.fail('Old controller could steal the binding'))
+    with pytest.raises(Rejected, match='прежний сервер'):
+        await main.run(main.parser().parse_args(['auto']))

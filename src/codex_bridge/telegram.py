@@ -11,6 +11,7 @@ import aiohttp
 
 from . import ipc
 from .references import read_export
+from .documents import read_document
 from .security import Rejected, authorized_update, safe_text
 from .voice import Whisper
 
@@ -48,16 +49,20 @@ class BotAPI:
         self.send_lock = asyncio.Lock()
         self.last_send = 0.0
 
-    async def call(self, method: str, params: dict, photo: bytes | None = None):
+    async def call(self, method: str, params: dict, photo: bytes | None = None, *, document=None):
         for attempt in range(6):
             try:
-                if photo is None:
+                if photo is None and document is None:
                     response = await self.session.post(self.base + method, json=params, allow_redirects=False)
                 else:
-                    form = aiohttp.FormData()
+                    form = aiohttp.FormData(quote_fields=False)
                     for key, value in params.items():
                         form.add_field(key, json.dumps(value) if isinstance(value, (dict, list)) else str(value))
-                    form.add_field("photo", io.BytesIO(photo), filename="reference.png", content_type="image/png")
+                    if document is not None:
+                        name, raw = document
+                        form.add_field('document', io.BytesIO(raw), filename=name, content_type='text/plain; charset=utf-8')
+                    else:
+                        form.add_field("photo", io.BytesIO(photo), filename="reference.png", content_type="image/png")
                     response = await self.session.post(self.base + method, data=form, allow_redirects=False)
                 async with response:
                     raw = bytearray()
@@ -81,14 +86,18 @@ class BotAPI:
                 await asyncio.sleep(delay)
         raise TelegramError("Telegram: retry limit")
 
-    async def send(self, chat: int, body: dict, photo=None, edit_id=None):
+    async def send(self, chat: int, body: dict, photo=None, edit_id=None, *, document=None):
         async with self.send_lock:
             now = asyncio.get_running_loop().time()
             await asyncio.sleep(max(0, self.last_send + 1.1 - now))
             params = {"chat_id": chat, "disable_web_page_preview": True}
             if body.get("buttons"):
                 params["reply_markup"] = {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in row] for row in body["buttons"]]}
-            if photo:
+            if document is not None:
+                params.pop('disable_web_page_preview', None)
+                params['caption'] = body['text'][:1024]
+                method = 'sendDocument'
+            elif photo:
                 params.pop("disable_web_page_preview", None)
                 params["caption"] = body["text"][:1024]
                 method = "sendPhoto"
@@ -99,6 +108,8 @@ class BotAPI:
                     method = "editMessageText"
                     params["message_id"] = edit_id
             try:
+                if document is not None:
+                    return await self.call(method, params, document=document)
                 return await self.call(method, params, photo)
             finally:
                 self.last_send = asyncio.get_running_loop().time()
@@ -140,15 +151,21 @@ class Gateway:
     async def process_update(self, update: dict):
         if not authorized_update(update, self.config["user_id"]):
             return
+        accepted = True
+        feedback = 'Processed; the result will appear in chat'
         try:
             result = await ipc.call(self.socket, "update", {"update": update})
         except Rejected as error:
+            accepted = False
+            feedback = safe_text(str(error), 150)
             await self.api.send(self.config["user_id"], {"text": "📂 Bridge controls\n"+safe_text(str(error))})
             result = {}
         callback = update.get("callback_query")
         if callback:
+            if accepted and not result.get('duplicate'):
+                self.queue_callback_edit(callback)
             try:
-                await self.api.call("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Processed; the result will appear in chat"})
+                await self.api.call("answerCallbackQuery", {"callback_query_id": callback["id"], "text": feedback})
             except TelegramError:
                 pass
         if result.get("voice"):
@@ -158,6 +175,37 @@ class Gateway:
                 task = asyncio.create_task(self.voice(result["voice"]))
                 self.jobs.add(task)
                 task.add_done_callback(self.jobs.discard)
+
+    def queue_callback_edit(self, callback):
+        data = callback.get('data', '')
+        parts = data.split(':')
+        message = callback.get('message', {})
+        if len(parts) != 3 or parts[0] not in {'a', 'r', 'q', 'v', 'n'} or type(message.get('message_id')) is not int:
+            return
+        label = next((button['text'] for row in message.get('reply_markup', {}).get('inline_keyboard', [])
+                      for button in row if button.get('callback_data') == data), parts[2])
+        marker = '⛔' if parts[2] in {'no', 'redo', 'cancel'} else '✅'
+        action = '✏️ Waiting for your edits' if parts[2] == 'edit' else marker + ' Selected: ' + safe_text(label, 200)
+        caption = 'caption' in message
+        field = 'caption' if caption else 'text'
+        limit = 1024 if caption else 4000
+        budget = limit - len(action.encode('utf-16-le')) // 2 - 2
+        original = safe_text(message.get(field, ''), limit).encode('utf-16-le')[:budget * 2].decode('utf-16-le', errors='ignore')
+        params = {'chat_id': self.config['user_id'], 'message_id': message['message_id'],
+                  field: original + '\n\n' + action, 'reply_markup': {'inline_keyboard': []}}
+        self.setting('callback-edit:' + str(message['message_id']), json.dumps({'method': 'editMessageCaption' if caption else 'editMessageText', 'params': params}))
+
+    async def callback_edits(self):
+        for key, value in self.state.execute("SELECT key,value FROM settings WHERE key LIKE 'callback-edit:%' LIMIT 10").fetchall():
+            edit = json.loads(value)
+            try:
+                await self.api.call(edit['method'], edit['params'])
+            except TelegramError as error:
+                # An already edited/deleted or no-longer-editable message cannot be retried.
+                if error.code != 400:
+                    raise
+            self.state.execute('DELETE FROM settings WHERE key=?', (key,))
+            self.state.commit()
 
     async def voice(self, job: dict):
         try:
@@ -188,28 +236,39 @@ class Gateway:
     async def delivery(self):
         while not self.stop.is_set():
             try:
+                await self.callback_edits()
                 for body in await ipc.call(self.socket, "events"):
                     photo = None
+                    document = None
+                    if body.get('document'):
+                        try:
+                            raw = await asyncio.to_thread(read_document, self.outbox, body['document'])
+                            document = (body['filename'], raw)
+                        except (Rejected, OSError, ValueError):
+                            body = {**body, 'text': body['text'].splitlines()[0] + '\n❌ Document unavailable or failed validation.', 'buttons': []}
                     if body.get("image"):
                         try:
                             photo = await asyncio.to_thread(read_export, self.outbox, body["image"])
                         except (Rejected, OSError, ValueError):
                             body = {**body, "text": body["text"].splitlines()[0]+"\n❌ Image unavailable or failed validation. For a pending reference, check locally or use /cancel.", "buttons": []}
                     key = "status:" + body.get("project", "bridge")
-                    edit = self.setting(key) if not body.get("buttons") and not photo and not body.get("final") else None
+                    edit = self.setting(key) if not body.get("buttons") and not photo and document is None and not body.get("final") else None
                     digest = hashlib.sha256(body["text"].encode()).hexdigest()
                     if edit and self.setting(key+":digest") == digest:
                         await ipc.call(self.socket, "ack", {"id": body["id"], "message_id": int(edit)})
                         continue
                     try:
-                        sent = await self.api.send(self.config["user_id"], body, photo, int(edit) if edit else None)
+                        if document is not None:
+                            sent = await self.api.send(self.config['user_id'], body, document=document)
+                        else:
+                            sent = await self.api.send(self.config["user_id"], body, photo, int(edit) if edit else None)
                     except TelegramError:
                         if not edit:
                             raise
                         self.setting(key, 0)
                         sent = await self.api.send(self.config["user_id"], body, photo)
                     message_id = sent.get("message_id") if isinstance(sent, dict) else None
-                    if message_id and not body.get("buttons") and not photo and not body.get("final"):
+                    if message_id and not body.get("buttons") and not photo and document is None and not body.get("final"):
                         self.setting(key, message_id)
                         self.setting(key+":digest", digest)
                     await ipc.call(self.socket, "ack", {"id": body["id"], "message_id": message_id})

@@ -34,6 +34,8 @@ class MCPController(Controller):
                 p = self.project(data)
                 if op == "mcp_status":
                     return self.snapshot(p)
+                if op == 'mcp_send_file':
+                    return await self.send_file(data)
                 if op not in {"mcp_connect", "mcp_receive", "mcp_reply"}:
                     raise Rejected("Unknown MCP operation")
                 owner = data.get("owner")

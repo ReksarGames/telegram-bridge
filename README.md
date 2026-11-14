@@ -19,8 +19,8 @@
 Telegram bound to a project across local `/clear` and new conversations. The
 plugin includes a `telegram` skill, task/reply tools and command help.
 Claude Channels starts work automatically in an idle open Claude Code session.
-Codex keeps automatic delivery through the App Server described below and follows
-verified local chat changes when the previous session is idle.
+Codex keeps automatic delivery through the App Server described below. Multiple
+chats can share a project; Telegram stays with the chat explicitly selected through MCP.
 
 **After `/clear`:** tell the agent **"Connect to the bridge"** (or
 **"Подключись к мосту"**). The plugin's `bridge_connect` finds the registered
@@ -29,6 +29,11 @@ picker or separate `/resume` is needed. Unknown task outcomes still require revi
 
 **Forgot the commands?** Telegram: `/help`, `/projects`, `/project game`. Local:
 `codex-bridge commands`.
+
+**Send a file:** ask the agent to send a project `.md` or `.txt` through
+`bridge_send_file`. Telegram receives a downloadable, forwardable document
+(UTF-8, up to 10 MiB; Linux). Review buttons now show the selected action on the
+original message and disappear after a successful click.
 
 Send tasks from your phone, receive Codex replies and generated images, and continue working in the **native Codex terminal interface with the same history**.
 
@@ -187,7 +192,12 @@ Or select a project explicitly:
 codex-tg game
 ```
 
-If you enabled shell routing, open a new terminal and use **`codex` without arguments** in that directory. Fish, Bash and Zsh are supported; the installed Codex binary is not replaced and no sudo is needed for this setting.
+If you enabled shell routing, **`codex` without arguments opens a new independent
+chat** in that directory. Run it in multiple terminals to work in parallel.
+**`codex-tg` resumes the existing Telegram chat**. In a new chat or after `/clear`,
+say **"Connect to the bridge"** to explicitly select it for Telegram. Opening a
+chat alone never switches the binding. Fish, Bash and Zsh are supported; the
+installed Codex binary is not replaced and no sudo is needed for this setting.
 
 On first attachment, choose an existing saved chat or explicitly start a new one. **Stop the original Codex runtime and other writers before transferring a saved chat.** Later launches and computer restarts reuse the registered session. An arbitrary already-running standalone Codex cannot be attached seamlessly.
 
@@ -389,7 +399,7 @@ Notifications are sent automatically, including for tasks started locally. You d
 | Only completion status arrives | Enable `mirror_results` in private Controller config, then restart after tasks finish |
 | Image does not arrive | Built-in `imageGeneration` requires mirroring; other image workflows need explicit publication; check format/size rejection |
 | Voice unavailable | Check local binary, multilingual model and configured paths |
-| Local `/clear` creates a different chat | Idle root chats from the same App Server and project are followed automatically after identity checks. Busy or uncertain work blocks switching; forks and other directories are not adopted |
+| Local `/clear` creates a different chat | Ask the new chat to connect through `bridge_connect`. Other chats and their work remain independent; opening a chat does not change Telegram's binding |
 
 ```bash
 systemctl --user status codex-telegram-bridge codex-telegram-controller

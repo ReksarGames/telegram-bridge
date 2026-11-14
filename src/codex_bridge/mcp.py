@@ -25,6 +25,8 @@ TOOLS = [
          {"project": PROJECT, "cwd": {"type": "string", "description": "Current workspace directory; defaults to the MCP process directory"},
           "thread_id": {"type": "string", "description": "Current Codex CODEX_THREAD_ID from a shell tool in this turn; omit for Claude"}}),
     tool("bridge_projects", "List registered projects, directories, queue states and active task IDs."),
+    tool("bridge_send_file", "Send a project-local UTF-8 .md or .txt file (up to 10 MiB) to the owner's Telegram as a downloadable, forwardable document. Never send secrets. Success means queued for delivery, not yet received by Telegram.",
+         {"project": PROJECT, "path": {"type": "string", "description": "File path relative to the registered project directory"}}, ('path',)),
     tool("bridge_status", "Check project state and cooperative cancellation between work steps.", {"project": PROJECT}),
     tool("bridge_receive", "Wait for and claim one task. Execute only a newly claimed task; already_claimed means inspect recovery first.",
          {"project": PROJECT, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 30, "default": 25}}),
@@ -84,6 +86,8 @@ class MCPServer:
         if name == "bridge_status":
             return await ipc.call(self.socket, "mcp_status", data)
         data["owner"] = self.owner
+        if name == "bridge_send_file":
+            return await ipc.call(self.socket, "mcp_send_file", {**data, 'path': arguments['path']})
         if name == "bridge_reply":
             return await ipc.call(self.socket, "mcp_reply", {**data, **{k: v for k, v in arguments.items() if k != "project"}})
         if self.channel:
@@ -111,7 +115,7 @@ class MCPServer:
             version = params.get("protocolVersion")
             result = {"protocolVersion": version if isinstance(version, str) and version in versions else "2025-11-25",
                       "capabilities": {"tools": {}, "resources": {}},
-                      "serverInfo": {"name": "telegram-bridge", "version": "0.1.0"}, "instructions": INSTRUCTIONS}
+                      "serverInfo": {"name": "telegram-bridge", "version": "0.1.3"}, "instructions": INSTRUCTIONS}
             if self.channel:
                 result["capabilities"]["experimental"] = {"claude/channel": {}}
         elif method == "ping":

@@ -32,6 +32,12 @@ async def test_mcp_stdio_roundtrip(controller):
         assert "bridge_connect" in {t["name"] for t in (await receive())["result"]["tools"]}
         await send(20, "tools/call", {"name": "bridge_connect", "arguments": {"cwd": str(controller.config.projects[0].path)}})
         assert json.loads((await receive())["result"]["content"][0]["text"])["connected"]
+        (controller.config.projects[0].path / 'report.md').write_text('# Document from MCP\n')
+        await send(21, 'tools/call', {'name': 'bridge_send_file', 'arguments': {'path': 'report.md'}})
+        assert json.loads((await receive())['result']['content'][0]['text'])['queued']
+        notice = (await bridge.handle('events', {}))[0]
+        assert notice['filename'] == 'report.md' and (controller.config.outbox / notice['document']).read_text() == '# Document from MCP\n'
+        await bridge.handle('ack', {'id': notice['id'], 'message_id': 100})
         await send(3, "tools/call", {"name": "bridge_receive", "arguments": {"wait_seconds": 2}})
         await send(4, "ping")
         assert (await receive())["id"] == 4

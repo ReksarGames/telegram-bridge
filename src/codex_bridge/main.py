@@ -58,6 +58,19 @@ async def select_saved_thread(info: dict) -> str | None:
     return threads[int(choice)-1]["id"] if int(choice) else None
 
 
+def open_terminal(info: dict, *, new_chat: bool = False):
+    prefix = [] if new_chat else ['resume']
+    suffix = [] if new_chat else [info['thread']]
+    if os.name == 'nt':
+        from .windows import codex_executable, remote_record
+        record = remote_record(Path(info['endpoint']))
+        os.environ['CODEX_BRIDGE_REMOTE_TOKEN'] = record['token']
+        executable = codex_executable()
+        os.execv(executable, [executable, *prefix, '--remote', record['url'],
+            '--remote-auth-token-env', 'CODEX_BRIDGE_REMOTE_TOKEN', '-C', info['path'], *suffix])
+    os.execvp('codex', ['codex', *prefix, '--remote', f"unix://{info['endpoint']}", '-C', info['path'], *suffix])
+
+
 async def run(args):
     if args.command == "commands":
         from .commands import COMMANDS
@@ -93,7 +106,11 @@ async def run(args):
             raise Rejected("Эта папка не зарегистрирована в мосте. Используйте codex-tg PROJECT_ID либо добавьте проект локально")
         args.project = project.id
         if args.command == "auto":
-            args.command, args.direct = "attach", True
+            info = await ipc.call(runtime_dir() / 'local.sock', 'local_info', {'project': args.project, 'attach': False})
+            if not info.get('explicit_chat_binding'):
+                raise Rejected('Обновление установлено, но работает прежний сервер моста. Завершите запросы и закройте окна Codex, чтобы применить обновление перед запуском новых чатов')
+            open_terminal(info, new_chat=True)
+            return
     local_socket = runtime_dir() / "local.sock"
     if args.command == "setup":
         await wizard(args.backend)
@@ -222,14 +239,7 @@ async def run(args):
                     return
                 if attach_terminal and shutil.which("tmux"):
                     os.execvp("tmux", ["tmux", "-S", str(runtime_dir()/"tmux.sock"), "attach-session", "-t", "bridge-"+args.project])
-                if os.name == "nt":
-                    from .windows import codex_executable, remote_record
-                    record = remote_record(Path(info["endpoint"]))
-                    os.environ["CODEX_BRIDGE_REMOTE_TOKEN"] = record["token"]
-                    executable = codex_executable()
-                    os.execv(executable, [executable, "resume", "--remote", record["url"],
-                        "--remote-auth-token-env", "CODEX_BRIDGE_REMOTE_TOKEN", "-C", info["path"], info["thread"]])
-                os.execvp("codex", ["codex", "resume", "--remote", f"unix://{info['endpoint']}", "-C", info["path"], info["thread"]])
+                open_terminal(info)
     elif args.command == "publish":
         data = {"project": args.project, "path": args.path}
         if args.session:

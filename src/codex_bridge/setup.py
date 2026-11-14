@@ -213,7 +213,7 @@ def install_units():
             continue
         executable = json.dumps(sys.executable.replace("%", "%%"))
         runtime = "RuntimeDirectory=codex-telegram-bridge\nRuntimeDirectoryMode=0700\nRuntimeDirectoryPreserve=restart\n" if role == "controller" else ""
-        text = f"[Unit]\nDescription=Codex Telegram {role}\n{extra}StartLimitIntervalSec=120\nStartLimitBurst=5\n\n[Service]\nType=simple\nExecStart={executable} -m codex_bridge {role}\nEnvironment=PATH=%h/.local/bin:/usr/bin\nUMask=0077\nRestart=on-failure\nRestartSec=5\nTimeoutStopSec=20\nKillMode=control-group\nNoNewPrivileges=yes\nLimitCORE=0\n{runtime}MemoryMax={'8G' if role == 'controller' else '6G'}\nTasksMax=256\n\n[Install]\nWantedBy=default.target\n"
+        text = f"[Unit]\nDescription=Codex Telegram {role}\n{extra}StartLimitIntervalSec=120\nStartLimitBurst=5\n\n[Service]\nType=simple\nExecStart={executable} -m codex_bridge {role}\nEnvironment=PATH=%h/.local/bin:/usr/bin\nUMask=0077\nRestart=on-failure\nRestartSec=5\nTimeoutStopSec=20\nKillMode=control-group\nNoNewPrivileges=yes\nLimitCORE=0\n{runtime}MemoryMax={'8G' if role == 'controller' else '6G'}\nTasksMax={'1024' if role == 'controller' else '256'}\n\n[Install]\nWantedBy=default.target\n"
         write_new(unit, text)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
 
