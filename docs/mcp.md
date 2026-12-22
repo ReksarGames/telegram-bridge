@@ -120,11 +120,29 @@ The channel chooses the registered project containing Claude's working directory
 and delivers tasks automatically, including while Claude is idle. Reply tools
 report results to Telegram. Local `/clear` between tasks keeps the project binding
 and channel: no UUID reassignment or receive loop is needed. Keep Claude open.
-Host tool approvals remain in the local terminal.
+Host tool approvals open in the local terminal and are also relayed to Telegram
+(see [Approve tools from Telegram](#approve-tools-from-telegram)).
 
 For a temporary plugin test, load `claude --plugin-dir /absolute/path/to/codex-telegram-bridge/plugin`
 with the corresponding development-channel flag. The persistent marketplace
 installation above is the documented automatic setup.
+
+## Approve tools from Telegram
+
+With the channel enabled, a Claude Code approval prompt (Bash, Write, Edit and
+other tools) also arrives in Telegram with **Allow once** and **Decline**. The
+terminal dialog stays open; the first answer wins. Only the configured owner's
+button decides: ordinary text such as "yes" is a task, never an approval, and a
+decision applies to that single tool call. Nothing is approved on timeout.
+
+The full input is shown, split into several messages when needed. Inputs over
+12,000 characters arrive without buttons and must be answered in the terminal.
+A warning marks parts omitted by Claude Code or hidden as possible secrets.
+Buttons expire after 12 hours and stop working when the Claude session closes or
+the controller restarts. Claude Code does not report answers given in the
+terminal, so an already answered prompt can keep its buttons; pressing one then
+has no effect. Folder trust, MCP consent and channel confirmation dialogs are
+never relayed. Prompts pass through Telegram, which is not end-to-end encrypted.
 
 ## Add only the MCP server
 
@@ -228,8 +246,8 @@ automatically repeated. Queued tasks survive restarts; completed task text is
 removed from metadata.
 
 Claude `/cancel` is cooperative: a cancellation event and `bridge_status` tell
-the agent to stop safely. They cannot interrupt an executing host tool. Approvals
-remain in Claude; MCP does not relay them to Telegram. Native Codex image events,
+the agent to stop safely. They cannot interrupt an executing host tool. Approval
+prompts are relayed only for Claude Channels. Native Codex image events,
 review gates and shared history remain features of its backend. The MCP backend
 transports text tasks, confirmed voice transcripts and text replies, split and
 capped at 16,000 characters.

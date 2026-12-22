@@ -10,7 +10,7 @@ from .security import Rejected
 
 MAX_FRAME = 128 * 1024
 OPERATIONS = {"update", "events", "ack", "context", "voice", "voice_failed", "local_info", "reconcile", "migrate", "reference_decide", "reference_begin", "reference_poll"}
-OPERATIONS |= {"mcp_connect", "mcp_projects", "mcp_status", "mcp_receive", "mcp_reply", "mcp_send_file"}
+OPERATIONS |= {"mcp_connect", "mcp_projects", "mcp_status", "mcp_receive", "mcp_reply", "mcp_send_file", "mcp_permission_request", "mcp_permission_poll"}
 
 
 def validate(request: dict):

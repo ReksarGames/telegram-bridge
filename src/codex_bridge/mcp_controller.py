@@ -1,15 +1,74 @@
 """Project queues consumed by any local MCP client, without an AI runtime."""
 import asyncio
+import json
+import re
 import uuid
 import time
 
 from .controller import Controller, LABELS
 from .commands import TELEGRAM_HELP
 from .ipc import serve
-from .security import Rejected, private_dir
+from .security import Rejected, private_dir, safe_text
+
+PERMISSION_TTL = 12 * 3600
+CLIENT_TIMEOUT = 20
 
 
 class MCPController(Controller):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.clients = {}
+
+    def permission_rows(self, pid, owner, states):
+        marks = ",".join("?" * len(states))
+        rows = self.store.db.execute(f"SELECT token,state,payload FROM requests WHERE project=? AND kind='mcp_approval' AND epoch=? AND expires>? AND state IN ({marks})", (pid, self.epoch, time.time(), *states)).fetchall()
+        rows = [(r["token"], r["state"], json.loads(r["payload"])) for r in rows]
+        return [r for r in rows if r[2]["owner"] == owner]
+
+    def permission_request(self, p, data):
+        values = [data.get(k) for k in ("request_id", "tool_name", "description", "input_preview")]
+        if not all(isinstance(v, str) for v in values) or not re.fullmatch(r"[a-km-z]{5}", values[0]):
+            raise Rejected("Invalid approval request")
+        rid, tool, description, preview = values
+        rows = self.permission_rows(p["id"], data["owner"], ("pending", "sending"))
+        if any(r[2]["request_id"] == rid for r in rows):
+            return {"relayed": True}
+        if len(rows) >= 20:
+            raise Rejected("Too many pending approvals")
+        shown = safe_text(preview, len(preview))
+        heading = f"⚠️ Claude requests approval\nTool: {safe_text(tool, 100)}\n{safe_text(description, 500)}"
+        if data.get("truncated"):
+            self.notify(p["id"], heading + "\n\nThe request is too long to review here. Answer it in the terminal; nothing was approved automatically.", final=True)
+            return {"relayed": False}
+        warnings = ""
+        if "code points elided" in preview:
+            warnings += "\n⚠️ Part of the input was left out by Claude Code. Check the terminal if unsure."
+        if shown != preview:
+            warnings += "\n⚠️ Possible secrets or control characters were hidden. Check the terminal if unsure."
+        # Show everything that was received before the buttons, never a silently cut command.
+        chunks = [shown[i:i+2800] for i in range(0, len(shown), 2800)] or [""]
+        for index, chunk in enumerate(chunks[:-1]):
+            self.notify(p["id"], (heading if index == 0 else "⚠️ Approval request — continued") + f"\nPart {index+1}/{len(chunks)}\nInput:\n{chunk}", final=True)
+        token = self.request(p, "mcp_approval", {"owner": data["owner"], "request_id": rid}, ttl=PERMISSION_TTL)
+        part = f"\nPart {len(chunks)}/{len(chunks)}" if len(chunks) > 1 else ""
+        self.notify(p["id"], f"{heading}{part}\nInput:\n{chunks[-1]}\n{warnings}", [[("✅ Allow once", f"a:{token}:yes"), ("❌ Decline", f"a:{token}:no")]])
+        return {"relayed": True}
+
+    async def callback(self, data):
+        parts = data.split(":") if isinstance(data, str) and len(data) <= 64 else []
+        if len(parts) != 3 or parts[0] != "a":
+            return await super().callback(data)
+        token, action = parts[1:]
+        r = self.get_request(token, {"mcp_approval"})
+        if action not in {"yes", "no"}:
+            raise Rejected("Invalid approval")
+        payload = json.loads(r["payload"])
+        if time.monotonic() - self.clients.get(payload["owner"], float("-inf")) > CLIENT_TIMEOUT:
+            raise Rejected("This Claude session is not connected; nothing was approved. Answer in the terminal")
+        payload["behavior"] = "allow" if action == "yes" else "deny"
+        self.store.db.execute("UPDATE requests SET state='sending',payload=? WHERE token=? AND state='pending'", (json.dumps(payload), token))
+        return {}
+
     def project(self, data):
         pid = data.get("project")
         if not isinstance(pid, str) or pid not in {p.id for p in self.config.projects}:
@@ -36,7 +95,7 @@ class MCPController(Controller):
                     return self.snapshot(p)
                 if op == 'mcp_send_file':
                     return await self.send_file(data)
-                if op not in {"mcp_connect", "mcp_receive", "mcp_reply"}:
+                if op not in {"mcp_connect", "mcp_receive", "mcp_reply", "mcp_permission_request", "mcp_permission_poll"}:
                     raise Rejected("Unknown MCP operation")
                 owner = data.get("owner")
                 if not isinstance(owner, str) or len(owner) != 32:
@@ -45,6 +104,21 @@ class MCPController(Controller):
                     uuid.UUID(hex=owner)
                 except ValueError:
                     raise Rejected("Invalid MCP client ID") from None
+                if op.startswith("mcp_permission_"):
+                    self.clients[owner] = time.monotonic()
+                if op == "mcp_permission_request":
+                    return self.permission_request(p, data)
+                if op == "mcp_permission_poll":
+                    delivered = data.get("delivered", [])
+                    if not isinstance(delivered, list) or not all(isinstance(t, str) for t in delivered):
+                        raise Rejected("Invalid approval receipt")
+                    decided = []
+                    for token, _, payload in self.permission_rows(p["id"], owner, ("sending",)):
+                        if token in delivered:
+                            self.store.db.execute("UPDATE requests SET state='resolved',payload='{}' WHERE token=?", (token,))
+                        else:
+                            decided.append({"token": token, "request_id": payload["request_id"], "behavior": payload["behavior"]})
+                    return decided
                 if op == "mcp_connect":
                     task = self.store.active(p["id"])
                     if task and (task["thread"] != owner or task["state"] != "running"):

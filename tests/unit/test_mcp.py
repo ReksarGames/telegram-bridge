@@ -159,7 +159,7 @@ async def test_wait_does_not_block_status(client):
 async def test_channel_pushes_without_model_polling_and_survives_clear(bridge, client):
     channel = MCPServer("a", channel=True)
     initialized = await channel.request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
-    assert initialized["result"]["capabilities"]["experimental"] == {"claude/channel": {}}
+    assert initialized["result"]["capabilities"]["experimental"] == {"claude/channel": {}, "claude/channel/permission": {}}
     events = asyncio.Queue()
     pushing = asyncio.create_task(channel.push(events.put_nowait))
     try:
