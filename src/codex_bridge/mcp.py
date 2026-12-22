@@ -11,6 +11,7 @@ from .config import runtime_dir
 from .security import Rejected
 
 INSTRUCTIONS = """When asked to connect or reconnect to the bridge, call bridge_connect. In Codex, obtain the current CODEX_THREAD_ID and working directory from a shell tool in this turn and pass thread_id and cwd; never ask the user to copy a UUID, migrate history or run /resume. Do not reuse a thread ID from before /clear. Telegram tasks may arrive automatically as channel events with project and task_id attributes. Execute each new task once in its registered workspace and finish with bridge_reply(project, task_id, text). Check bridge_status for cancellation between steps. Keep host approvals enabled and never send secrets. Native Codex uses its existing App Server delivery. Other MCP clients can pull tasks with bridge_receive; already_claimed means review recovery, never repeat side effects."""
+PREVIEW_LIMIT = 12000
 PROJECT = {"type": "string", "description": "Registered project ID; may be omitted when the server has --project"}
 
 
@@ -43,6 +44,8 @@ class MCPServer:
         self.socket = socket or runtime_dir() / "local.sock"
         self.owner = uuid.uuid4().hex
         self.channel = channel
+        self.permissions = []
+        self.verdicts = set()
 
     async def call_tool(self, name, arguments):
         definition = next((t for t in TOOLS if t["name"] == name), None)
@@ -117,7 +120,7 @@ class MCPServer:
                       "capabilities": {"tools": {}, "resources": {}},
                       "serverInfo": {"name": "telegram-bridge", "version": "0.1.3"}, "instructions": INSTRUCTIONS}
             if self.channel:
-                result["capabilities"]["experimental"] = {"claude/channel": {}}
+                result["capabilities"]["experimental"] = {"claude/channel": {}, "claude/channel/permission": {}}
         elif method == "ping":
             result = {}
         elif method == "tools/list":
@@ -138,6 +141,35 @@ class MCPServer:
             return {**response, "error": {"code": -32601, "message": "Method or resource not found"}}
         return {**response, "result": result}
 
+    def permission_request(self, params):
+        """Queue a host approval prompt; the terminal dialog stays open whatever happens here."""
+        fields = ("request_id", "tool_name", "description", "input_preview")
+        if not isinstance(params, dict) or not all(isinstance(params.get(k), str) for k in fields) or len(self.permissions) >= 20:
+            return
+        request = {k: params[k] for k in fields}
+        # The controller refuses remote buttons for a preview it cannot show in full.
+        request["truncated"] = len(request["input_preview"]) > PREVIEW_LIMIT
+        request["input_preview"] = request["input_preview"][:PREVIEW_LIMIT]
+        request["description"] = request["description"][:1000]
+        self.permissions.append(request)
+
+    async def relay_permissions(self, write):
+        base = {"project": self.project, "owner": self.owner}
+        while self.permissions:
+            try:
+                await ipc.call(self.socket, "mcp_permission_request", {**base, **self.permissions[0]})
+            except Rejected:
+                print("Telegram channel: an approval prompt was not relayed; answer it in the terminal.", file=sys.stderr)
+            self.permissions.pop(0)
+        # The poll doubles as the liveness signal that keeps remote buttons usable.
+        decided = await ipc.call(self.socket, "mcp_permission_poll", {**base, "delivered": sorted(self.verdicts)})
+        current = {v["token"] for v in decided}
+        for verdict in decided:
+            if verdict["token"] not in self.verdicts:
+                write({"jsonrpc": "2.0", "method": "notifications/claude/channel/permission",
+                       "params": {"request_id": verdict["request_id"], "behavior": verdict["behavior"]}})
+        self.verdicts = current
+
     async def push(self, write):
         delivered = cancelled = None
         while True:
@@ -154,6 +186,10 @@ class MCPServer:
                 if not project or project.get("backend") != "mcp":
                     print("Telegram channel requires backend=mcp. Native Codex delivers through its App Server.", file=sys.stderr)
                     return
+                try:
+                    await self.relay_permissions(write)
+                except (Rejected, OSError, TimeoutError, ValueError, KeyError):
+                    pass  # Retried on the next pass; task delivery must not depend on it.
                 result = await ipc.call(self.socket, "mcp_receive", {"project": self.project, "owner": self.owner})
                 task = result.get("task")
                 if task and task["id"] != delivered:
@@ -203,6 +239,10 @@ class MCPServer:
                 if (self.channel and push_task is None and isinstance(request, dict)
                         and request.get("jsonrpc") == "2.0" and request.get("method") == "notifications/initialized"):
                     push_task = asyncio.create_task(self.push(write))
+                if (self.channel and isinstance(request, dict) and "id" not in request
+                        and request.get("method") == "notifications/claude/channel/permission_request"):
+                    self.permission_request(request.get("params"))
+                    continue
                 rid = request.get("id") if isinstance(request, dict) else None
                 if type(rid) not in {str, int}:
                     write(await self.request(request))

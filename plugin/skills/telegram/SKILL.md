@@ -38,7 +38,8 @@ task once, following the host's permissions and project instructions. Check
 bridge_status between work steps. Reply with bridge_reply using the original
 project and task_id. Send progress with state=progress and finish with
 state=completed, failed or cancelled. When cancellation is requested, stop safely
-before replying with state=cancelled. Host tool approvals stay in the terminal.
+before replying with state=cancelled. Host tool approvals open in the terminal and are relayed
+to the owner in Telegram by the host itself; never ask for approval as text.
 
 Do not send secrets, credentials or private command output. Replies over 16,000
 characters are shortened; send a concise result. A timeout, /clear or interrupted

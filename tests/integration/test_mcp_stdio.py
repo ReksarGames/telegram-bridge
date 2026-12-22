@@ -113,7 +113,7 @@ async def test_claude_channel_stdio(controller):
         process.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","version":"test"}}}\n')
         await process.stdin.drain()
         initialized = json.loads(await asyncio.wait_for(process.stdout.readline(), 5))
-        assert initialized["result"]["capabilities"]["experimental"] == {"claude/channel": {}}
+        assert initialized["result"]["capabilities"]["experimental"] == {"claude/channel": {}, "claude/channel/permission": {}}
         process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         await process.stdin.drain()
         # No model polling or tool call: a Telegram task becomes an inbound event.
@@ -127,6 +127,19 @@ async def test_claude_channel_stdio(controller):
         await process.stdin.drain()
         assert "isError" not in json.loads(await asyncio.wait_for(process.stdout.readline(), 5))["result"]
         assert "channel answer" in str(await bridge.handle("events", {}))
+        # A host approval prompt reaches Telegram and the owner's button returns a verdict.
+        prompt = {"jsonrpc": "2.0", "method": "notifications/claude/channel/permission_request", "params": {
+            "request_id": "abcde", "tool_name": "Bash", "description": "List files", "input_preview": '{"command":"ls"}'}}
+        process.stdin.write(json.dumps(prompt).encode() + b"\n")
+        await process.stdin.drain()
+        for _ in range(50):
+            asked = [e for e in await bridge.handle("events", {}) if e.get("buttons")]
+            if asked:
+                break
+            await asyncio.sleep(.1)
+        await bridge.handle("update", {"update": update(number=2, callback=asked[0]["buttons"][0][0][1])})
+        verdict = json.loads(await asyncio.wait_for(process.stdout.readline(), 5))
+        assert verdict == {"jsonrpc": "2.0", "method": "notifications/claude/channel/permission", "params": {"request_id": "abcde", "behavior": "allow"}}
     finally:
         process.stdin.close()
         await asyncio.wait_for(process.wait(), 5)

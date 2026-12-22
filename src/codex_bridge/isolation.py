@@ -15,7 +15,9 @@ def gateway_command(config: dict) -> list[str]:
     python = Path(sys.executable).resolve()
     # uv's interpreter can live outside /usr, so mount just that interpreter installation.
     interpreter = python.parent.parent
-    command = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home", "--tmpfs", "/run", "--tmpfs", "/etc"]
+    # Arch links /lib64 to usr/lib, Debian and Ubuntu to usr/lib64 (the dynamic loader lives there).
+    lib64 = "usr/lib64" if os.path.realpath("/lib64") == "/usr/lib64" else "usr/lib"
+    command = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", lib64, "/lib64", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/home", "--tmpfs", "/run", "--tmpfs", "/etc"]
     for path in (Path("/etc/ssl"), Path("/etc/ca-certificates"), Path("/etc/resolv.conf"), Path("/etc/hosts"), Path("/etc/nsswitch.conf"), package, environment):
         if path.exists():
             command += ["--ro-bind", str(path.resolve()), str(path)]
